@@ -1,157 +1,158 @@
 -- IFF (Identification Friend or Foe): core data, events, kill attribution, detection, slash commands.
-local ADDON, ns = ...
+local addonName, addon = ...
 
-local issecret = issecretvalue or function() return false end
-local function ok(v) return v ~= nil and not issecret(v) end
-ns.ok = ok
+local isSecretValue = issecretvalue or function() return false end
+local function isReadable(value) return value ~= nil and not isSecretValue(value) end
+addon.ok = isReadable
 
 local FRIENDLY, HOSTILE, KOS = 1, 2, 3
-ns.FRIENDLY, ns.HOSTILE, ns.KOS = FRIENDLY, HOSTILE, KOS
-ns.DNAME  = { "Friendly", "Hostile", "KOS" }
-ns.DLONG  = { "Friendly", "Hostile", "Kill on Sight" }
-ns.DCOLOR = { "ff40e040", "ffff9a1a", "ffff3333" }
-ns.DRGB   = { {0.25, 0.88, 0.25}, {1, 0.6, 0.1}, {1, 0.2, 0.2} }
+addon.FRIENDLY, addon.HOSTILE, addon.KOS = FRIENDLY, HOSTILE, KOS
+addon.DNAME  = { "Friendly", "Hostile", "KOS" }
+addon.DLONG  = { "Friendly", "Hostile", "Kill on Sight" }
+addon.DCOLOR = { "ff40e040", "ffff9a1a", "ffff3333" }
+addon.DRGB   = { {0.25, 0.88, 0.25}, {1, 0.6, 0.1}, {1, 0.2, 0.2} }
 
 local IS_FOREVER = WOW_PROJECT_CAMELOT ~= nil and WOW_PROJECT_ID == WOW_PROJECT_CAMELOT
-local SEP = " " -- confirmed in game: Forever joins first name and surname with a space
+local NAME_SEPARATOR = " " -- confirmed in game: Forever joins first name and surname with a space
 do
-	local c = Constants and Constants.CharacterNameSeparatorConsts
-	if c and type(c.CHARACTERNAME_SURNAME_SEPARATOR) == "string" then SEP = c.CHARACTERNAME_SURNAME_SEPARATOR end
+	local separatorConstants = Constants and Constants.CharacterNameSeparatorConsts
+	if separatorConstants and type(separatorConstants.CHARACTERNAME_SURNAME_SEPARATOR) == "string" then NAME_SEPARATOR = separatorConstants.CHARACTERNAME_SURNAME_SEPARATOR end
 end
 
 local DEFAULTS = { toast = { false, true, true }, sound = true, auto = true, inst = false, btn = true, thr = 300, ext = false, recentF = false, chatplates = false, toastScale = 100, minimap = true, minimapLock = false, minimapAngle = 225, splitList = false, kosSound = "TELL_MESSAGE", kosSoundVol = 100, recentMax = 25 }
 
 -- Entry layout (compact array, DB v2): { designation, deaths(killedMe), kills(iKilled), displayName, lastGUID, lastSeen(time()),
---   lastZone, faction, raceToken, sex ("M"/"F"), classToken, note, guild, level }  (fields 9-14 nil until seen / set)
+--   lastZone, faction, raceToken, sex, classToken, note, guild, level, raceLabel }
 -- Keyed by normalized full name only (Forever has rulesets, not named realms).
 -- faction (8) is the last known UnitFactionGroup (any playable side); nil = unverified (manual name add).
 -- Same-faction players can be listed as Friendly or Hostile only (not Kill on Sight).
 -- guild (13) is set from GetGuildInfo when the player is seen as a unit; nil = unknown or not in a guild. Old saves stay valid.
 -- level (14) is UnitLevel on a unit sighting: a positive number, or -1 when the client reports a skull / "??".
 -- nil means never read (blank in the list). Display uses "??" for -1. GUID gap-fill cannot supply level.
-local NAME, GUID, SEEN, ZONE, FAC, RACE, SEX, CLASS, NOTE, GUILD, LEVEL = 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14
-ns.SEEN, ns.ZONE, ns.FAC, ns.RACE, ns.SEX, ns.CLASS, ns.NOTE, ns.GUILD, ns.LEVEL = SEEN, ZONE, FAC, RACE, SEX, CLASS, NOTE, GUILD, LEVEL
-ns.NOTE_MAX = 255
+local DISPLAY_NAME_INDEX, GUID_INDEX, LAST_SEEN_INDEX, LAST_ZONE_INDEX, FACTION_INDEX, RACE_TOKEN_INDEX, SEX_INDEX, CLASS_TOKEN_INDEX, NOTE_INDEX, GUILD_INDEX, LEVEL_INDEX = 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14
+local RACE_LABEL_INDEX = 15
+addon.SEEN, addon.ZONE, addon.FAC, addon.RACE, addon.SEX, addon.CLASS, addon.NOTE, addon.GUILD, addon.LEVEL = LAST_SEEN_INDEX, LAST_ZONE_INDEX, FACTION_INDEX, RACE_TOKEN_INDEX, SEX_INDEX, CLASS_TOKEN_INDEX, NOTE_INDEX, GUILD_INDEX, LEVEL_INDEX
+addon.NOTE_MAX = 255
 
-local db, opts                       -- IFFDB, IFFDB.o
-local byGUID = {}                    -- runtime index (rebuilt on load)
-local seen, seenN = {}, 0            -- recently seen opposing-faction players: guid -> {full, faction}
-local lastToast, recentCredit = {}, {}
-local lastHostile = { t = 0 }
-local myGUID, myFaction
-local honorPat, raceFaction
-local raceNames = {}                 -- raceToken -> localized race name (runtime only)
+local savedData, options                       -- IFFDB, IFFDB.o
+local playerKeyByGUID = {}                    -- rebuilt from saved entries on load
+local enemySightingsByGUID, enemySightingCount = {}, 0            -- opposing-faction sightings indexed by GUID: {fullName, faction, timestamp}
+local lastToastByPlayerKey, lastKillCreditByPlayerKey = {}, {}
+local lastHostileTarget = { t = 0 }
+local playerGUID, playerFaction
+local honorMessagePattern, factionByRaceToken
+local localizedRaceNames = {}                 -- raceToken -> localized race name (runtime only)
 
-local function Print(msg) print("|cffff5555IFF:|r " .. msg) end
-ns.Print = Print
+local function Print(message) print("|cffff5555IFF:|r " .. message) end
+addon.Print = Print
 
 -- A playable PvP side from UnitFactionGroup / C_CreatureInfo (not secret, not the API's "Neutral" unchosen state).
 -- Comparisons never name a particular side: enemy = any other playable faction than the player's current one.
-local function PlayableFaction(fac)
-	return ok(fac) and type(fac) == "string" and fac ~= "" and fac ~= "Neutral"
+local function PlayableFaction(faction)
+	return isReadable(faction) and type(faction) == "string" and faction ~= "" and faction ~= "Neutral"
 end
 -- True only when both sides are known playable factions and they match. Unknown is never "same".
-local function SameFaction(fac)
-	return PlayableFaction(myFaction) and PlayableFaction(fac) and fac == myFaction
+local function SameFaction(faction)
+	return PlayableFaction(playerFaction) and PlayableFaction(faction) and faction == playerFaction
 end
-ns.SameFaction = SameFaction
-local function OpposingFaction(fac)
-	return PlayableFaction(myFaction) and PlayableFaction(fac) and fac ~= myFaction
+addon.SameFaction = SameFaction
+local function OpposingFaction(faction)
+	return PlayableFaction(playerFaction) and PlayableFaction(faction) and faction ~= playerFaction
 end
-ns.OpposingFaction = OpposingFaction
+addon.OpposingFaction = OpposingFaction
 
 -- Alliance blue / Horde red for the race column and chat. Prefer Forever's GetFactionColor / PLAYER_FACTION_COLORS.
-local function FactionRGB(fac)
-	if not PlayableFaction(fac) then return end
-	local c
+local function FactionRGB(faction)
+	if not PlayableFaction(faction) then return end
+	local factionColor
 	if GetFactionColor then
-		c = GetFactionColor(fac)
+		factionColor = GetFactionColor(faction)
 	end
-	if not c and PLAYER_FACTION_COLORS and PLAYER_FACTION_GROUP then
-		c = PLAYER_FACTION_COLORS[PLAYER_FACTION_GROUP[fac]]
+	if not factionColor and PLAYER_FACTION_COLORS and PLAYER_FACTION_GROUP then
+		factionColor = PLAYER_FACTION_COLORS[PLAYER_FACTION_GROUP[faction]]
 	end
-	if type(c) == "table" then
-		if c.GetRGB then return c:GetRGB() end
-		if c.r then return c.r, c.g, c.b end
+	if type(factionColor) == "table" then
+		if factionColor.GetRGB then return factionColor:GetRGB() end
+		if factionColor.r then return factionColor.r, factionColor.g, factionColor.b end
 	end
 	-- Cata/Mists FrameXMLBase Constants.lua (used if the color table isn't loaded)
-	if fac == "Alliance" then return 0.29, 0.33, 0.91 end
-	if fac == "Horde" then return 0.90, 0.05, 0.07 end
+	if faction == "Alliance" then return 0.29, 0.33, 0.91 end
+	if faction == "Horde" then return 0.90, 0.05, 0.07 end
 end
-function ns.FactionHex(fac)
-	local r, g, b = FactionRGB(fac)
+function addon.FactionHex(faction)
+	local r, g, b = FactionRGB(faction)
 	if not r then return end
 	return ("%02x%02x%02x"):format(r * 255 + 0.5, g * 255 + 0.5, b * 255 + 0.5)
 end
 -- Colored faction word for chat ("Horde" / "Alliance"); nil if unknown.
-function ns.FactionColored(fac)
-	if not PlayableFaction(fac) then return end
-	local hex = ns.FactionHex(fac)
-	if not hex then return fac end
-	return "|cff" .. hex .. fac .. "|r"
+function addon.FactionColored(faction)
+	if not PlayableFaction(faction) then return end
+	local hex = addon.FactionHex(faction)
+	if not hex then return faction end
+	return "|cff" .. hex .. faction .. "|r"
 end
 -- "Name (Horde)" with the faction word colored; faction omitted when unknown.
-local function Named(name, fac)
-	local f = ns.FactionColored(fac)
-	if f and name then return name .. " (" .. f .. ")" end
+local function Named(name, faction)
+	local coloredFaction = addon.FactionColored(faction)
+	if coloredFaction and name then return name .. " (" .. coloredFaction .. ")" end
 	return name or "?"
 end
-local function NamedE(e)
-	return e and Named(e[NAME], e[FAC]) or "?"
+local function NamedE(entry)
+	return entry and Named(entry[DISPLAY_NAME_INDEX], entry[FACTION_INDEX]) or "?"
 end
 
 
-local function Key(full) return (full:lower():gsub("[%s%-]", "")) end
-ns.Key = Key
+local function Key(fullName) return (fullName:lower():gsub("[%s%-]", "")) end
+addon.Key = Key
 
-function ns.Color(d, text) return "|c" .. ns.DCOLOR[d] .. text .. "|r" end
-function ns.Entries() return db.p end
-function ns.Opts() return opts end
-function ns.DisplayName(e) return e[NAME] end
+function addon.Color(designation, text) return "|c" .. addon.DCOLOR[designation] .. text .. "|r" end
+function addon.Entries() return savedData.p end
+function addon.Opts() return options end
+function addon.DisplayName(entry) return entry[DISPLAY_NAME_INDEX] end
 
-function ns.Find(full)
-	if not full or full == "" then return end
-	local k = Key(full)
-	if db.p[k] then return k end
+function addon.Find(fullName)
+	if not fullName or fullName == "" then return end
+	local k = Key(fullName)
+	if savedData.p[k] then return k end
 end
 
-local function SetGUID(key, e, guid)
-	if not guid or e[GUID] == guid then return end
-	if e[GUID] and byGUID[e[GUID]] == key then byGUID[e[GUID]] = nil end
-	e[GUID] = guid
-	byGUID[guid] = key
+local function SetGUID(key, entry, guid)
+	if not guid or entry[GUID_INDEX] == guid then return end
+	if entry[GUID_INDEX] and playerKeyByGUID[entry[GUID_INDEX]] == key then playerKeyByGUID[entry[GUID_INDEX]] = nil end
+	entry[GUID_INDEX] = guid
+	playerKeyByGUID[guid] = key
 end
 
 ---------------------------------------------------------------------------
 -- Migration: v1 keys were "name@realm" with realm in field 5. Merge by name.
 ---------------------------------------------------------------------------
 local function Migrate()
-	if (db.v or 1) >= 2 then return end
-	local old = db.p
-	local new = {}
-	for _, e in pairs(old) do
-		local name = type(e[4]) == "string" and e[4]:gsub("%s*%(.-%)%s*$", "") or nil
+	if (savedData.v or 1) >= 2 then return end
+	local oldEntries = savedData.p
+	local mergedEntries = {}
+	for _, entry in pairs(oldEntries) do
+		local name = type(entry[4]) == "string" and entry[4]:gsub("%s*%(.-%)%s*$", "") or nil
 		if name and name ~= "" then
-			local k = Key(name)
-			local n = new[k]
-			local guid, t, zone = e[6], e[7], e[8]
-			if not n then
-				new[k] = { e[1] or HOSTILE, e[2] or 0, e[3] or 0, name, guid, t, zone }
+			local playerKey = Key(name)
+			local mergedEntry = mergedEntries[playerKey]
+			local guid, lastSeen, zone = entry[6], entry[7], entry[8]
+			if not mergedEntry then
+				mergedEntries[playerKey] = { entry[1] or HOSTILE, entry[2] or 0, entry[3] or 0, name, guid, lastSeen, zone }
 			else
-				n[1] = math.max(n[1], e[1] or HOSTILE)       -- KOS > Hostile > Friendly
-				n[2] = n[2] + (e[2] or 0)
-				n[3] = n[3] + (e[3] or 0)
-				if t and (not n[SEEN] or t > n[SEEN]) then
-					n[SEEN], n[ZONE] = t, zone or n[ZONE]
-					if guid then n[GUID] = guid end
-				elseif not n[GUID] then
-					n[GUID] = guid
+				mergedEntry[1] = math.max(mergedEntry[1], entry[1] or HOSTILE)       -- KOS > Hostile > Friendly
+				mergedEntry[2] = mergedEntry[2] + (entry[2] or 0)
+				mergedEntry[3] = mergedEntry[3] + (entry[3] or 0)
+				if lastSeen and (not mergedEntry[LAST_SEEN_INDEX] or lastSeen > mergedEntry[LAST_SEEN_INDEX]) then
+					mergedEntry[LAST_SEEN_INDEX], mergedEntry[LAST_ZONE_INDEX] = lastSeen, zone or mergedEntry[LAST_ZONE_INDEX]
+					if guid then mergedEntry[GUID_INDEX] = guid end
+				elseif not mergedEntry[GUID_INDEX] then
+					mergedEntry[GUID_INDEX] = guid
 				end
 			end
 		end
 	end
-	db.p = new
-	db.v = 2
+	savedData.p = mergedEntries
+	savedData.v = 2
 end
 
 ---------------------------------------------------------------------------
@@ -159,90 +160,90 @@ end
 ---------------------------------------------------------------------------
 -- Returns full, guid, faction  - or nil, nil, nil, reason (reason is used by /iff debug)
 local function RawUnitInfo(unit)
-	local ex = UnitExists(unit)
-	if not ok(ex) then return nil, nil, nil, "UnitExists is secret" end
-	if not ex then return nil, nil, nil, "no unit" end
-	local isP = UnitIsPlayer(unit)
-	if not ok(isP) then return nil, nil, nil, "UnitIsPlayer is secret" end
-	if not isP then return nil, nil, nil, "not a player (NPC/pet)" end
+	local unitExists = UnitExists(unit)
+	if not isReadable(unitExists) then return nil, nil, nil, "UnitExists is secret" end
+	if not unitExists then return nil, nil, nil, "no unit" end
+	local isPlayer = UnitIsPlayer(unit)
+	if not isReadable(isPlayer) then return nil, nil, nil, "UnitIsPlayer is secret" end
+	if not isPlayer then return nil, nil, nil, "not a player (NPC/pet)" end
 	local guid = UnitGUID(unit)
-	if not ok(guid) then guid = nil end
-	if guid and guid == myGUID then return nil, nil, nil, "that's you" end
-	local name, second = UnitName(unit)
-	if not ok(second) then second = nil end
-	if not ok(name) or name == "" or name == UNKNOWNOBJECT then
-		name, second = nil, nil
+	if not isReadable(guid) then guid = nil end
+	if guid and guid == playerGUID then return nil, nil, nil, "that's you" end
+	local name, surname = UnitName(unit)
+	if not isReadable(surname) then surname = nil end
+	if not isReadable(name) or name == "" or name == UNKNOWNOBJECT then
+		name, surname = nil, nil
 		if guid then -- fallback: name from the GUID
-			local n = select(6, GetPlayerInfoByGUID(guid))
-			if ok(n) and n ~= "" then name = n end
+			local guidName = select(6, GetPlayerInfoByGUID(guid))
+			if isReadable(guidName) and guidName ~= "" then name = guidName end
 		end
 		if not name then return nil, nil, nil, guid and "UnitName secret/unknown and GUID lookup failed" or "UnitName and UnitGUID secret/unknown" end
 	end
-	local full = name
+	local fullName = name
 	-- Forever: the second return is the surname (Blizzard_FrameXMLUtil/Camelot/NameUtil.lua). Elsewhere it is a realm: ignored.
-	if IS_FOREVER and second and second ~= "" and name:sub(-(#second + #SEP)) ~= SEP .. second then full = name .. SEP .. second end
-	local fac = UnitFactionGroup(unit)
-	if not ok(fac) then fac = nil end
-	return full, guid, fac
+	if IS_FOREVER and surname and surname ~= "" and name:sub(-(#surname + #NAME_SEPARATOR)) ~= NAME_SEPARATOR .. surname then fullName = name .. NAME_SEPARATOR .. surname end
+	local faction = UnitFactionGroup(unit)
+	if not isReadable(faction) then faction = nil end
+	return fullName, guid, faction
 end
 
-function ns.UnitInfo(unit)
-	local s, full, guid, fac, why = pcall(RawUnitInfo, unit)
-	if s then return full, guid, fac, why end
-	return nil, nil, nil, "Lua error: " .. tostring(full)
+function addon.UnitInfo(unit)
+	local callSucceeded, fullName, guid, faction, reason = pcall(RawUnitInfo, unit)
+	if callSucceeded then return fullName, guid, faction, reason end
+	return nil, nil, nil, "Lua error: " .. tostring(fullName)
 end
 
 -- returns key (if listed), full, guid, faction  - or nil, nil, nil, nil, reason
-function ns.UnitKey(unit)
-	local full, guid, fac, why = ns.UnitInfo(unit)
-	if not full then return nil, nil, nil, nil, why end
-	local key = (guid and byGUID[guid]) or ns.Find(full)
+function addon.UnitKey(unit)
+	local fullName, guid, faction, reason = addon.UnitInfo(unit)
+	if not fullName then return nil, nil, nil, nil, reason end
+	local key = (guid and playerKeyByGUID[guid]) or addon.Find(fullName)
 	if key and guid then
-		local e = db.p[key]
-		if e then SetGUID(key, e, guid) end
+		local entry = savedData.p[key]
+		if entry then SetGUID(key, entry, guid) end
 	end
-	return key, full, guid, fac
+	return key, fullName, guid, faction
 end
 
-local function Remember(guid, full, fac)
-	local s = seen[guid]
-	if not s then
-		seenN = seenN + 1
-		if seenN > 200 then wipe(seen); seenN = 1 end
-		seen[guid] = { full, fac }
+local function Remember(guid, fullName, faction)
+	local sighting = enemySightingsByGUID[guid]
+	if not sighting then
+		enemySightingCount = enemySightingCount + 1
+		if enemySightingCount > 200 then wipe(enemySightingsByGUID); enemySightingCount = 1 end
+		enemySightingsByGUID[guid] = { fullName, faction, GetTime() }
 	else
-		s[1], s[2] = full, fac
+		sighting[1], sighting[2], sighting[3] = fullName, faction, GetTime()
 	end
 end
 
 local function RaceFaction(race)
-	if not raceFaction then
-		raceFaction = {}
+	if not factionByRaceToken then
+		factionByRaceToken = {}
 		if C_CreatureInfo and C_CreatureInfo.GetRaceInfo then
 			for id = 1, 255 do
 				local _, ri = pcall(C_CreatureInfo.GetRaceInfo, id)
-				if type(ri) == "table" and ok(ri.clientFileString) and ok(ri.raceName) and not raceNames[ri.clientFileString] then
-					raceNames[ri.clientFileString] = ri.raceName
+				if type(ri) == "table" and isReadable(ri.clientFileString) and isReadable(ri.raceName) and not localizedRaceNames[ri.clientFileString] then
+					localizedRaceNames[ri.clientFileString] = ri.raceName
 				end
 				local fi = type(ri) == "table" and select(2, pcall(C_CreatureInfo.GetFactionInfo, id))
 				if type(fi) ~= "table" then fi = nil end
-				if fi and ok(ri.clientFileString) and ok(fi.groupTag) then
-					local cur = raceFaction[ri.clientFileString]
-					raceFaction[ri.clientFileString] = (cur and cur ~= fi.groupTag) and false or fi.groupTag
+				if fi and isReadable(ri.clientFileString) and isReadable(fi.groupTag) then
+					local cur = factionByRaceToken[ri.clientFileString]
+					factionByRaceToken[ri.clientFileString] = (cur and cur ~= fi.groupTag) and false or fi.groupTag
 				end
 			end
 		end
 	end
-	return raceFaction[race] or nil -- false (ambiguous, e.g. a race on both factions such as Skyborne) -> nil
+	return factionByRaceToken[race] or nil -- false (ambiguous, e.g. a race on both factions such as Skyborne) -> nil
 end
 -- Preferred faction for an entry: stored UnitFactionGroup (field 8). Race-map fill is only used when that
 -- is missing and the race is unambiguous. Skyborne exists on both sides, so its token alone is not used to color.
-function ns.EntryFaction(e)
-	if not e then return end
-	if PlayableFaction(e[FAC]) then return e[FAC] end
-	if e[RACE] then
-		local f = RaceFaction(e[RACE])
-		if PlayableFaction(f) then return f end
+function addon.EntryFaction(entry)
+	if not entry then return end
+	if PlayableFaction(entry[FACTION_INDEX]) then return entry[FACTION_INDEX] end
+	if entry[RACE_TOKEN_INDEX] then
+		local inferredFaction = RaceFaction(entry[RACE_TOKEN_INDEX])
+		if PlayableFaction(inferredFaction) then return inferredFaction end
 	end
 end
 
@@ -250,84 +251,85 @@ end
 -- Race / gender / class (stored as tokens; existing values are kept when a read fails or is secret)
 ---------------------------------------------------------------------------
 local SEXES = { [2] = "M", [3] = "F" }
-local function str(v) return ok(v) and type(v) == "string" and v ~= "" and v or nil end
-local function StoreTraits(e, raceTok, raceLoc, sex, classTok)
-	if not e then return end
-	raceTok, raceLoc, classTok = str(raceTok), str(raceLoc), str(classTok)
-	if raceTok then e[RACE] = raceTok; if raceLoc then raceNames[raceTok] = raceLoc end end
-	if ok(sex) and SEXES[sex] then e[SEX] = SEXES[sex] end
-	if classTok then e[CLASS] = classTok end
+local function str(value) return isReadable(value) and type(value) == "string" and value ~= "" and value or nil end
+local function StoreTraits(entry, raceToken, localizedRaceName, sex, classToken)
+	if not entry then return end
+	raceToken, localizedRaceName, classToken = str(raceToken), str(localizedRaceName), str(classToken)
+	if raceToken then
+		if entry[RACE_TOKEN_INDEX] ~= raceToken then entry[RACE_LABEL_INDEX] = nil end
+		entry[RACE_TOKEN_INDEX] = raceToken
+		if localizedRaceName then localizedRaceNames[raceToken] = localizedRaceName end
+	end
+	if localizedRaceName then entry[RACE_LABEL_INDEX] = localizedRaceName end
+	if isReadable(sex) and SEXES[sex] then entry[SEX_INDEX] = SEXES[sex] end
+	if classToken then entry[CLASS_TOKEN_INDEX] = classToken end
 end
 -- Guild from a unit token only (GetGuildInfo has no GUID form). Secret or failed reads keep the stored value;
 -- a successful empty result clears it (they left the guild, or were never in one).
-local function StoreGuild(e, unit)
-	if not e or not unit then return end
-	local okc, name = pcall(GetGuildInfo, unit)
-	if not okc or issecret(name) then return end
-	if type(name) == "string" and name ~= "" then e[GUILD] = name else e[GUILD] = nil end
+local function StoreGuild(entry, unit)
+	if not entry or not unit then return end
+	local callSucceeded, name = pcall(GetGuildInfo, unit)
+	if not callSucceeded or isSecretValue(name) then return end
+	if type(name) == "string" and name ~= "" then entry[GUILD_INDEX] = name else entry[GUILD_INDEX] = nil end
 end
 -- Level from a unit token only (UnitLevel has no GUID form). Secret or failed reads keep the stored value.
 -- The client returns -1 (or the display string "??") for a skull / unknown-high level; we store -1 and show "??".
 -- A missing field stays nil (blank in the list) until a successful read.
-local function StoreLevel(e, unit)
-	if not e or not unit or not UnitLevel then return end
-	local okc, lvl = pcall(UnitLevel, unit)
-	if not okc or lvl == nil or issecret(lvl) then return end
-	if type(lvl) == "string" then
-		if lvl == "??" or lvl == "?" then e[LEVEL] = -1; return end
-		lvl = tonumber(lvl)
+local function StoreLevel(entry, unit)
+	if not entry or not unit or not UnitLevel then return end
+	local callSucceeded, level = pcall(UnitLevel, unit)
+	if not callSucceeded or level == nil or isSecretValue(level) then return end
+	if type(level) == "string" then
+		if level == "??" or level == "?" then entry[LEVEL_INDEX] = -1; return end
+		level = tonumber(level)
 	end
-	if type(lvl) ~= "number" then return end
-	if lvl < 0 then e[LEVEL] = -1 else e[LEVEL] = math.floor(lvl) end
+	if type(level) ~= "number" then return end
+	if level < 0 then entry[LEVEL_INDEX] = -1 else entry[LEVEL_INDEX] = math.floor(level) end
 end
 -- Display: "??" for a stored skull, "" if never recorded, otherwise the number.
-function ns.LevelText(e)
-	if not e then return "" end
-	local lvl = e[LEVEL]
-	if lvl == nil then return "" end
-	if type(lvl) == "number" and lvl < 0 then return "??" end
-	if lvl == "??" or lvl == "?" then return "??" end
-	return tostring(lvl)
+function addon.LevelText(entry)
+	if not entry then return "" end
+	local level = entry[LEVEL_INDEX]
+	if level == nil then return "" end
+	if type(level) == "number" and level < 0 then return "??" end
+	if level == "??" or level == "?" then return "??" end
+	return tostring(level)
 end
-local function UnitTraits(unit, e)
-	if not e then return end
+local function UnitTraits(unit, entry)
+	if not entry then return end
 	pcall(function()
-		local lr, er = UnitRace(unit)
-		local _, cf = UnitClass(unit)
-		StoreTraits(e, er, lr, UnitSex(unit), cf)
+		local localizedRaceName, raceToken = UnitRace(unit)
+		local _, classToken = UnitClass(unit)
+		StoreTraits(entry, raceToken, localizedRaceName, UnitSex(unit), classToken)
 	end)
-	StoreGuild(e, unit)
-	StoreLevel(e, unit)
+	StoreGuild(entry, unit)
+	StoreLevel(entry, unit)
 end
-local function GUIDTraits(guid, e)
-	if not e or not ok(guid) then return end
-	local okc, _, ec, lr, er, sx = pcall(GetPlayerInfoByGUID, guid)
-	if okc then StoreTraits(e, er, lr, sx, ec) end
+local function GUIDTraits(guid, entry)
+	if not entry or not isReadable(guid) then return end
+	local callSucceeded, _, classToken, localizedRaceName, raceToken, sexCode = pcall(GetPlayerInfoByGUID, guid)
+	if callSucceeded then StoreTraits(entry, raceToken, localizedRaceName, sexCode, classToken) end
 end
-ns.UnitTraits = UnitTraits
+addon.UnitTraits = UnitTraits
 
-function ns.RaceName(tok)
+function addon.RaceName(tok)
 	if not tok then return end
-	if not raceNames[tok] and not raceFaction then RaceFaction(tok) end -- builds the race table once
-	return raceNames[tok] or tok
+	if not localizedRaceNames[tok] and not factionByRaceToken then RaceFaction(tok) end -- builds the race table once
+	return localizedRaceNames[tok] or tok
 end
 -- Concise race: Forever's localized race name can carry a faction/clan title before the core race
 -- (e.g. "Windshaper Skyborne" for token "Skyborne"). If the last word of the name equals the race token, show just
 -- that word. Multi-word races whose token is the joined name ("Night Elf" / NightElf) stay intact, as do names
 -- that don't end with the token (e.g. "Undead" / Scourge, or other locales).
-local raceShort = {}
-function ns.RaceShort(tok)
-	if not tok then return end
-	local name = ns.RaceName(tok)
-	local c = raceShort[name]
-	if c then return c end
+function addon.EntryRaceName(entry)
+	local tok = entry[RACE_TOKEN_INDEX]
+	local name = entry[RACE_LABEL_INDEX] or addon.RaceName(tok)
+	if not tok or not name then return name end
 	local last = name:match("(%S+)%s*$")
-	c = (last and last ~= name and last:lower() == tok:lower()) and last or name
-	raceShort[name] = c
-	return c
+	return (last and last ~= name and last:lower() == tok:lower()) and last or name
 end
 
-function ns.ClassName(tok, sex)
+function addon.ClassName(tok, sex)
 	if not tok then return end
 	local t = (sex == "F" and LOCALIZED_CLASS_NAMES_FEMALE) or LOCALIZED_CLASS_NAMES_MALE
 	return (type(t) == "table" and t[tok]) or (tok:sub(1, 1) .. tok:sub(2):lower())
@@ -345,14 +347,14 @@ local GENDER = {
 }
 local genderMarkup = {}
 -- For list textures: path, r, g, b (0-1), hex, left/right/top/bottom tex coords.
-function ns.GenderInfo(sex)
+function addon.GenderInfo(sex)
 	local g = GENDER[sex]
 	if not g then return end
 	return g.tex, g.cr / 255, g.cg / 255, g.cb / 255, g.hex, g.l, g.r, g.t, g.b
 end
-function ns.ApplyGenderIcon(tex, sex)
+function addon.ApplyGenderIcon(tex, sex)
 	if not tex then return false end
-	local path, r, g, b, _, l, rr, tt, bb = ns.GenderInfo(sex)
+	local path, r, g, b, _, l, rr, tt, bb = addon.GenderInfo(sex)
 	if not path then
 		if tex.Hide then tex:Hide() end
 		return false
@@ -364,7 +366,7 @@ function ns.ApplyGenderIcon(tex, sex)
 	tex:Show()
 	return true
 end
-function ns.GenderMarkup(sex)
+function addon.GenderMarkup(sex)
 	local g = GENDER[sex]
 	if not g then return sex end
 	local m = genderMarkup[sex]
@@ -379,59 +381,60 @@ function ns.GenderMarkup(sex)
 	return m
 end
 -- Kills/Deaths are only meaningful versus the opposing faction (duels / FFA are ignored).
-function ns.HasCounters(e)
-	if not e then return false end
-	local fac = ns.EntryFaction and ns.EntryFaction(e)
-	return not (fac and SameFaction(fac))
+function addon.HasCounters(entry)
+	if not entry then return false end
+	local faction = addon.EntryFaction and addon.EntryFaction(entry)
+	return not (faction and SameFaction(faction))
 end
 
 -- "Human <gender icon> Warrior" (class part class-colored when colored is true); "" when nothing is known
-function ns.TraitText(e, colored)
+function addon.TraitText(entry, colored)
 	local parts = {}
-	if e[RACE] then parts[#parts + 1] = ns.RaceShort(e[RACE]) end
-	if e[SEX] then parts[#parts + 1] = ns.GenderMarkup(e[SEX]) end
-	if e[CLASS] then
-		local c = ns.ClassName(e[CLASS], e[SEX])
-		local col = colored and type(RAID_CLASS_COLORS) == "table" and RAID_CLASS_COLORS[e[CLASS]]
+	local race = addon.EntryRaceName(entry)
+	if race then parts[#parts + 1] = race end
+	if entry[SEX_INDEX] then parts[#parts + 1] = addon.GenderMarkup(entry[SEX_INDEX]) end
+	if entry[CLASS_TOKEN_INDEX] then
+		local c = addon.ClassName(entry[CLASS_TOKEN_INDEX], entry[SEX_INDEX])
+		local col = colored and type(RAID_CLASS_COLORS) == "table" and RAID_CLASS_COLORS[entry[CLASS_TOKEN_INDEX]]
 		if col and col.colorStr then c = "|c" .. col.colorStr .. c .. "|r" end
 		parts[#parts + 1] = c
 	end
-	local lvl = ns.LevelText(e)
-	if lvl ~= "" then parts[#parts + 1] = lvl end
+	local level = addon.LevelText(entry)
+	if level ~= "" then parts[#parts + 1] = level end
 	return table.concat(parts, " ")
 end
 
 -- Class icon for the Recent window: Forever's classicon-<class> atlas (GetClassAtlas,
 -- Blizzard_SharedXML/SharedConstants.lua:44), else Interface\TargetingFrame\UI-Classes-Circles
 -- with CLASS_ICON_TCOORDS. Returns atlas, or nil, file, coords. Nil if class is unknown.
-function ns.ClassIcon(classTok)
-	if type(classTok) ~= "string" or classTok == "" then return end
-	local seen = {}
+function addon.ClassIcon(classToken)
+	if type(classToken) ~= "string" or classToken == "" then return end
+	local checkedAtlasNames = {}
 	local cands = {}
 	if GetClassAtlas then
-		cands[#cands + 1] = GetClassAtlas(classTok)
-		local low = classTok:lower()
-		if low ~= classTok then cands[#cands + 1] = GetClassAtlas(low) end
+		cands[#cands + 1] = GetClassAtlas(classToken)
+		local low = classToken:lower()
+		if low ~= classToken then cands[#cands + 1] = GetClassAtlas(low) end
 	end
-	cands[#cands + 1] = "classicon-" .. classTok
-	cands[#cands + 1] = "classicon-" .. classTok:lower()
+	cands[#cands + 1] = "classicon-" .. classToken
+	cands[#cands + 1] = "classicon-" .. classToken:lower()
 	local info = C_Texture and C_Texture.GetAtlasInfo
 	if info then
 		for i = 1, #cands do
 			local a = cands[i]
-			if type(a) == "string" and a ~= "" and not seen[a] then
-				seen[a] = true
-				local okc, r = pcall(info, a)
-				if okc and r then return a end
+			if type(a) == "string" and a ~= "" and not checkedAtlasNames[a] then
+				checkedAtlasNames[a] = true
+				local callSucceeded, r = pcall(info, a)
+				if callSucceeded and r then return a end
 			end
 		end
 	end
-	local coords = CLASS_ICON_TCOORDS and (CLASS_ICON_TCOORDS[classTok] or CLASS_ICON_TCOORDS[classTok:upper()])
+	local coords = CLASS_ICON_TCOORDS and (CLASS_ICON_TCOORDS[classToken] or CLASS_ICON_TCOORDS[classToken:upper()])
 	if coords then return nil, "Interface\\TargetingFrame\\UI-Classes-Circles", coords end
 end
-function ns.ApplyClassIcon(tex, classTok)
+function addon.ApplyClassIcon(tex, classToken)
 	if not tex then return end
-	local atlas, file, coords = ns.ClassIcon(classTok)
+	local atlas, file, coords = addon.ClassIcon(classToken)
 	if atlas then
 		if tex.SetTexCoord then tex:SetTexCoord(0, 1, 0, 1) end
 		tex:SetAtlas(atlas)
@@ -447,250 +450,250 @@ end
 
 -- Resolve a player GUID that has no unit token (death recap / PARTY_KILL): key, full, faction
 local function ResolveGUID(guid, nameHint)
-	local key = byGUID[guid]
-	local s = seen[guid]
-	if s then return key or ns.Find(s[1]), s[1], s[2] end
-	local okc, _, _, _, race, _, name = pcall(GetPlayerInfoByGUID, guid)
-	if not okc then return key end
-	local full
-	if ok(nameHint) and type(nameHint) == "string" and nameHint ~= "" then full = nameHint
-	elseif ok(name) and name ~= "" then full = name end
-	local fac = ok(race) and RaceFaction(race) or nil
-	return key or (full and ns.Find(full)), full, fac
+	local key = playerKeyByGUID[guid]
+	local sighting = enemySightingsByGUID[guid]
+	if sighting then return key or addon.Find(sighting[1]), sighting[1], sighting[2] end
+	local callSucceeded, _, _, _, race, _, name = pcall(GetPlayerInfoByGUID, guid)
+	if not callSucceeded then return key end
+	local fullName
+	if isReadable(nameHint) and type(nameHint) == "string" and nameHint ~= "" then fullName = nameHint
+	elseif isReadable(name) and name ~= "" then fullName = name end
+	local faction = isReadable(race) and RaceFaction(race) or nil
+	return key or (fullName and addon.Find(fullName)), fullName, faction
 end
 
 ---------------------------------------------------------------------------
 -- Mutations (designation only; counters are changed solely by detected kills)
 ---------------------------------------------------------------------------
-function ns.Changed()
-	if ns.UpdateButton then ns.UpdateButton() end
-	if ns.RefreshList then ns.RefreshList() end
-	if ns.RefreshRecent then ns.RefreshRecent() end
+function addon.Changed()
+	if addon.UpdateButton then addon.UpdateButton() end
+	if addon.RefreshList then addon.RefreshList() end
+	if addon.RefreshRecent then addon.RefreshRecent() end
 end
 
-local function Drop(key, msg)
-	local e = db.p[key]
-	if not e then return end
-	if e[GUID] and byGUID[e[GUID]] == key then byGUID[e[GUID]] = nil end
-	db.p[key] = nil
-	if ns.ForgetTargeting then ns.ForgetTargeting(key) end
-	Print(msg or (e[NAME] .. " removed from the list."))
+local function Drop(key, message)
+	local entry = savedData.p[key]
+	if not entry then return end
+	if entry[GUID_INDEX] and playerKeyByGUID[entry[GUID_INDEX]] == key then playerKeyByGUID[entry[GUID_INDEX]] = nil end
+	savedData.p[key] = nil
+	if addon.ForgetTargeting then addon.ForgetTargeting(key) end
+	Print(message or (entry[DISPLAY_NAME_INDEX] .. " removed from the list."))
 end
 
 -- Store a known playable faction on a listed entry. Same-faction Kill on Sight is downgraded to Hostile
 -- (same-faction players can only be Friendly or Hostile). Never removes the entry. Returns true if designation changed.
-local function StoreFaction(key, fac, e)
-	e = e or (key and db.p[key])
-	if not e or not PlayableFaction(fac) then return end
-	e[FAC] = fac
-	if SameFaction(fac) and e[1] == KOS then
-		e[1] = HOSTILE
-		Print(("%s was Kill on Sight; same-faction players can only be Friendly or Hostile — set to Hostile."):format(NamedE(e)))
+local function StoreFaction(key, faction, entry)
+	entry = entry or (key and savedData.p[key])
+	if not entry or not PlayableFaction(faction) then return end
+	entry[FACTION_INDEX] = faction
+	if SameFaction(faction) and entry[1] == KOS then
+		entry[1] = HOSTILE
+		Print(("%s was Kill on Sight; same-faction players can only be Friendly or Hostile — set to Hostile."):format(NamedE(entry)))
 		return true
 	end
 end
-ns.StoreFaction = StoreFaction
+addon.StoreFaction = StoreFaction
 
 -- Fill missing race / gender / class / faction from GetPlayerInfoByGUID(lastGUID). Never overwrites a
 -- known value with nil. Guild is unit-only and is not filled here. Same-faction KOS is clamped to Hostile.
 -- Returns whether any field (including a KOS clamp) changed.
-local function NeedsGapFill(e)
-	return e and ok(e[GUID]) and not (e[RACE] and e[SEX] and e[CLASS] and e[FAC])
+local function NeedsGapFill(entry)
+	return entry and isReadable(entry[GUID_INDEX]) and not (entry[RACE_TOKEN_INDEX] and entry[SEX_INDEX] and entry[CLASS_TOKEN_INDEX] and entry[FACTION_INDEX])
 end
-local function FillFromGUID(e, key, guid)
-	if not e then return end
-	guid = guid or e[GUID]
-	if not ok(guid) or type(guid) ~= "string" then return end
-	if e[RACE] and e[SEX] and e[CLASS] and e[FAC] and not (SameFaction(e[FAC]) and e[1] == KOS) then return end
-	local r0, s0, c0, f0, d0 = e[RACE], e[SEX], e[CLASS], e[FAC], e[1]
-	GUIDTraits(guid, e)
-	key = key or (e[GUID] and byGUID[e[GUID]]) or (e[NAME] and ns.Find(e[NAME]))
-	if not e[FAC] then
-		local fac = ok(e[RACE]) and RaceFaction(e[RACE]) or nil
-		if PlayableFaction(fac) then StoreFaction(key, fac, e) end
+local function FillFromGUID(entry, key, guid)
+	if not entry then return end
+	guid = guid or entry[GUID_INDEX]
+	if not isReadable(guid) or type(guid) ~= "string" then return end
+	if entry[RACE_TOKEN_INDEX] and entry[SEX_INDEX] and entry[CLASS_TOKEN_INDEX] and entry[FACTION_INDEX] and not (SameFaction(entry[FACTION_INDEX]) and entry[1] == KOS) then return end
+	local r0, s0, c0, f0, d0 = entry[RACE_TOKEN_INDEX], entry[SEX_INDEX], entry[CLASS_TOKEN_INDEX], entry[FACTION_INDEX], entry[1]
+	GUIDTraits(guid, entry)
+	key = key or (entry[GUID_INDEX] and playerKeyByGUID[entry[GUID_INDEX]]) or (entry[DISPLAY_NAME_INDEX] and addon.Find(entry[DISPLAY_NAME_INDEX]))
+	if not entry[FACTION_INDEX] then
+		local faction = isReadable(entry[RACE_TOKEN_INDEX]) and RaceFaction(entry[RACE_TOKEN_INDEX]) or nil
+		if PlayableFaction(faction) then StoreFaction(key, faction, entry) end
 	else
-		StoreFaction(key, e[FAC], e)
+		StoreFaction(key, entry[FACTION_INDEX], entry)
 	end
-	return (e[RACE] ~= r0 or e[SEX] ~= s0 or e[CLASS] ~= c0 or e[FAC] ~= f0 or e[1] ~= d0)
+	return (entry[RACE_TOKEN_INDEX] ~= r0 or entry[SEX_INDEX] ~= s0 or entry[CLASS_TOKEN_INDEX] ~= c0 or entry[FACTION_INDEX] ~= f0 or entry[1] ~= d0)
 end
 
 -- Login / entering the world: fill a few incomplete entries per frame so a large list stays cheap.
-local fillQ, fillQueued, fillPending = {}, {}, false
-local FILL_BATCH = 4
+local guidFillQueue, guidFillQueued, guidFillScheduled = {}, {}, false
+local GUID_FILL_BATCH_SIZE = 4
 local function PumpFill()
-	fillPending = false
-	if not db or not db.p then return end
-	local n, changed = 0, false
-	while n < FILL_BATCH do
-		local key = table.remove(fillQ, 1)
+	guidFillScheduled = false
+	if not savedData or not savedData.p then return end
+	local processedCount, changed = 0, false
+	while processedCount < GUID_FILL_BATCH_SIZE do
+		local key = table.remove(guidFillQueue, 1)
 		if not key then break end
-		fillQueued[key] = nil
-		n = n + 1
-		local e = db.p[key]
-		if e then
-			if FillFromGUID(e, key) then changed = true end
+		guidFillQueued[key] = nil
+		processedCount = processedCount + 1
+		local entry = savedData.p[key]
+		if entry then
+			if FillFromGUID(entry, key) then changed = true end
 		end
 	end
-	if #fillQ > 0 then
-		fillPending = true
+	if #guidFillQueue > 0 then
+		guidFillScheduled = true
 		C_Timer.After(0, PumpFill)
-	elseif changed and ns.RefreshList then
-		ns.RefreshList()
+	elseif changed and addon.RefreshList then
+		addon.RefreshList()
 	end
 end
-function ns.QueueGapFill()
-	if not db or not db.p then return end
-	for key, e in pairs(db.p) do
-		if NeedsGapFill(e) and not fillQueued[key] then
-			fillQueued[key] = true
-			fillQ[#fillQ + 1] = key
+function addon.QueueGapFill()
+	if not savedData or not savedData.p then return end
+	for key, entry in pairs(savedData.p) do
+		if NeedsGapFill(entry) and not guidFillQueued[key] then
+			guidFillQueued[key] = true
+			guidFillQueue[#guidFillQueue + 1] = key
 		end
 	end
-	if #fillQ > 0 and not fillPending then
-		fillPending = true
+	if #guidFillQueue > 0 and not guidFillScheduled then
+		guidFillScheduled = true
 		C_Timer.After(0, PumpFill)
 	end
 end
 
 -- d = nil removes. fac = the player's faction when known (unit/GUID adds). Returns key.
 -- Same-faction players can be added, but only as Friendly or Hostile: KOS is rejected or clamped.
-function ns.Set(full, guid, d, key, fac)
-	key = key or (guid and byGUID[guid]) or ns.Find(full)
-	local e = key and db.p[key]
-	local knownFac = PlayableFaction(fac) and fac or (e and PlayableFaction(e[FAC]) and e[FAC]) or nil
-	if d == KOS and SameFaction(knownFac) then
-		if e then
-			StoreFaction(key, knownFac, e)
-			if e[1] ~= KOS then
-				Print(("%s can't be Kill on Sight (same faction)."):format(NamedE(e)))
+function addon.Set(fullName, guid, designation, key, faction)
+	key = key or (guid and playerKeyByGUID[guid]) or addon.Find(fullName)
+	local entry = key and savedData.p[key]
+	local knownFac = PlayableFaction(faction) and faction or (entry and PlayableFaction(entry[FACTION_INDEX]) and entry[FACTION_INDEX]) or nil
+	if designation == KOS and SameFaction(knownFac) then
+		if entry then
+			StoreFaction(key, knownFac, entry)
+			if entry[1] ~= KOS then
+				Print(("%s can't be Kill on Sight (same faction)."):format(NamedE(entry)))
 			end
-			ns.Changed()
+			addon.Changed()
 			return key
 		end
-		d = HOSTILE
+		designation = HOSTILE
 	end
-	if not d then
-		if not e then return end
+	if not designation then
+		if not entry then return end
 		Drop(key)
-	elseif e then
-		if e[1] ~= d then
-			Print(("%s: %s -> %s."):format(NamedE(e), ns.Color(e[1], ns.DNAME[e[1]]), ns.Color(d, ns.DNAME[d])))
+	elseif entry then
+		if entry[1] ~= designation then
+			Print(("%s: %s -> %s."):format(NamedE(entry), addon.Color(entry[1], addon.DNAME[entry[1]]), addon.Color(designation, addon.DNAME[designation])))
 		end
-		e[1] = d
-		SetGUID(key, e, guid)
-		if PlayableFaction(fac) then e[FAC] = fac end
-	elseif full then
-		key = Key(full)
-		e = { d, 0, 0, full }
-		db.p[key] = e
-		SetGUID(key, e, guid)
-		if PlayableFaction(fac) then e[FAC] = fac end
-		Print(("%s added as %s%s."):format(Named(full, e[FAC]), ns.Color(d, ns.DNAME[d]),
-			e[FAC] and "" or " |cff888888(unverified until seen)|r"))
+		entry[1] = designation
+		SetGUID(key, entry, guid)
+		if PlayableFaction(faction) then entry[FACTION_INDEX] = faction end
+	elseif fullName then
+		key = Key(fullName)
+		entry = { designation, 0, 0, fullName }
+		savedData.p[key] = entry
+		SetGUID(key, entry, guid)
+		if PlayableFaction(faction) then entry[FACTION_INDEX] = faction end
+		Print(("%s added as %s%s."):format(Named(fullName, entry[FACTION_INDEX]), addon.Color(designation, addon.DNAME[designation]),
+			entry[FACTION_INDEX] and "" or " |cff888888(unverified until seen)|r"))
 	else
 		return
 	end
-	ns.Changed()
+	addon.Changed()
 	return key
 end
 
 -- Add/change from a unit. Also records a sighting (time, zone, race/sex/class; faction via ns.Set) so the player
 -- appears in the Recent window right away. Pre-resolved values (unit menu) may be passed in.
-function ns.SetUnit(unit, d, full, guid, fac, key)
-	if not full then key, full, guid, fac = ns.UnitKey(unit) end
-	if not full then return end
-	local k = ns.Set(full, guid, d, key, fac)
-	local e = k and d and db.p[k]
-	if e then
+function addon.SetUnit(unit, designation, fullName, guid, faction, key)
+	if not fullName then key, fullName, guid, faction = addon.UnitKey(unit) end
+	if not fullName then return end
+	local k = addon.Set(fullName, guid, designation, key, faction)
+	local entry = k and designation and savedData.p[k]
+	if entry then
 		local okg, ug = pcall(UnitGUID, unit)
-		if not guid or (okg and ok(ug) and ug == guid) then UnitTraits(unit, e) end -- same player still on that unit
-		ns.Seen(e, true)
-		ns.Changed() -- refreshes button, list and Recent (Recent defers in combat)
+		if not guid or (okg and isReadable(ug) and ug == guid) then UnitTraits(unit, entry) end -- same player still on that unit
+		addon.Seen(entry, true)
+		addon.Changed() -- refreshes button, list and Recent (Recent defers in combat)
 	end
 	return k
 end
 
-local function InWorld() return opts.inst or not IsInInstance() end
+local function InWorld() return options.inst or not IsInInstance() end
 
 -- Record a sighting (persists: time() + zone). Recent window refresh is coalesced.
-local refreshPending
-local function FlushRecent() refreshPending = nil; if ns.RefreshRecent then ns.RefreshRecent() end end
-ns.RECENT_STORE_CAP = 50
-ns.RECENT_MAX_CHOICES = { 10, 25, 50 }
-function ns.RecentMax()
-	local v = opts and tonumber(opts.recentMax)
-	if v == 10 or v == 25 or v == 50 then return v end
+local recentRefreshScheduled
+local function FlushRecent() recentRefreshScheduled = nil; if addon.RefreshRecent then addon.RefreshRecent() end end
+addon.RECENT_STORE_CAP = 50
+addon.RECENT_MAX_CHOICES = { 10, 25, 50 }
+function addon.RecentMax()
+	local value = options and tonumber(options.recentMax)
+	if value == 10 or value == 25 or value == 50 then return value end
 	return 25
 end
 -- Hard cap: at most 50 entries keep a last-seen time. Oldest beyond that are cleared (they stay on the list).
-function ns.CullRecents()
-	local ents = db and db.p
-	if not ents then return 0 end
-	local cap, list = ns.RECENT_STORE_CAP, {}
-	for _, e in pairs(ents) do
-		if e[SEEN] then list[#list + 1] = e end
+function addon.CullRecents()
+	local entries = savedData and savedData.p
+	if not entries then return 0 end
+	local capacity, recentEntries = addon.RECENT_STORE_CAP, {}
+	for _, entry in pairs(entries) do
+		if entry[LAST_SEEN_INDEX] then recentEntries[#recentEntries + 1] = entry end
 	end
-	if #list <= cap then return 0 end
-	table.sort(list, function(a, b) return (a[SEEN] or 0) > (b[SEEN] or 0) end)
-	local n = 0
-	for i = cap + 1, #list do
-		list[i][SEEN] = nil
-		n = n + 1
+	if #recentEntries <= capacity then return 0 end
+	table.sort(recentEntries, function(a, b) return (a[LAST_SEEN_INDEX] or 0) > (b[LAST_SEEN_INDEX] or 0) end)
+	local prunedCount = 0
+	for i = capacity + 1, #recentEntries do
+		recentEntries[i][LAST_SEEN_INDEX] = nil
+		prunedCount = prunedCount + 1
 	end
-	return n
+	return prunedCount
 end
 
-function ns.Seen(e, hasUnit)
-	e[SEEN] = time()
+function addon.Seen(entry, hasUnit, deferCull)
+	entry[LAST_SEEN_INDEX] = time()
 	local z = GetZoneText()
-	if ok(z) and z ~= "" then e[ZONE] = z end
+	if isReadable(z) and z ~= "" then entry[LAST_ZONE_INDEX] = z end
 	-- Sighting with no usable unit (death recap, kill, honor): fill any trait/faction gaps from lastGUID.
 	-- Unit sightings already use UnitTraits / UnitFactionGroup; don't guess faction from the GUID then.
-	if not hasUnit and NeedsGapFill(e) then FillFromGUID(e) end
-	ns.CullRecents()
-	if not refreshPending and ns.RecentShown and ns.RecentShown() then
-		refreshPending = true
+	if not hasUnit and NeedsGapFill(entry) then FillFromGUID(entry) end
+	if not deferCull then addon.CullRecents() end
+	if not recentRefreshScheduled and addon.RecentShown and addon.RecentShown() then
+		recentRefreshScheduled = true
 		C_Timer.After(1, FlushRecent)
 	end
 end
 
 -- Per-player note (plain text, max NOTE_MAX chars; "|" is replaced so notes can't inject UI escape codes).
 -- Flatten newlines for single-line chat (tooltips keep the original line breaks).
-function ns.NoteChat(text)
+function addon.NoteChat(text)
 	return (text or ""):gsub("[\r\n]+", " / ")
 end
 
 -- Per-player note (plain text, max NOTE_MAX chars; "|" is replaced so notes can't inject UI escape codes).
 -- Newlines are stored and shown in tooltips; chat messages use a " / " stand-in.
-function ns.SetNote(key, text)
-	local e = key and db.p[key]
-	if not e then return end
+function addon.SetNote(key, text)
+	local entry = key and savedData.p[key]
+	if not entry then return end
 	text = strtrim(((text or ""):gsub("\r\n", "\n"):gsub("\r", "\n"):gsub("|", "/")))
-	if #text > ns.NOTE_MAX then text = text:sub(1, ns.NOTE_MAX) end
+	if #text > addon.NOTE_MAX then text = text:sub(1, addon.NOTE_MAX) end
 	if text == "" then
-		if not e[NOTE] then return end
-		e[NOTE] = nil
-		Print("Note cleared for " .. NamedE(e) .. ".")
+		if not entry[NOTE_INDEX] then return end
+		entry[NOTE_INDEX] = nil
+		Print("Note cleared for " .. NamedE(entry) .. ".")
 	else
-		if e[NOTE] == text then return end
-		e[NOTE] = text
-		Print(("Note saved for %s: %s"):format(NamedE(e), ns.NoteChat(text)))
+		if entry[NOTE_INDEX] == text then return end
+		entry[NOTE_INDEX] = text
+		Print(("Note saved for %s: %s"):format(NamedE(entry), addon.NoteChat(text)))
 	end
-	ns.Changed()
+	addon.Changed()
 end
 
 -- "Name is Kill on Sight (Kills 1, Deaths 3) - Note: ...". Counters omitted for same-faction players. At most once per 60 s per player, counted from the
 -- last message actually printed (any trigger); calls inside the window are dropped and don't extend it.
-local lastAnnounce = {}
-function ns.Announce(key)
-	local e = key and db.p[key]
-	if not e then return end
+local lastAnnouncementByPlayerKey = {}
+function addon.Announce(key)
+	local entry = key and savedData.p[key]
+	if not entry then return end
 	local now = GetTime()
-	if now - (lastAnnounce[key] or -1e9) < 60 then return end
-	lastAnnounce[key] = now
-	local note = e[NOTE] and (" - Note: " .. ns.NoteChat(e[NOTE])) or ""
-	local counters = ns.HasCounters(e) and (" (Kills %d, Deaths %d)"):format(e[3], e[2]) or ""
-	Print(("%s is %s%s%s."):format(NamedE(e), ns.Color(e[1], ns.DLONG[e[1]]), counters, note))
+	if now - (lastAnnouncementByPlayerKey[key] or -1e9) < 60 then return end
+	lastAnnouncementByPlayerKey[key] = now
+	local note = entry[NOTE_INDEX] and (" - Note: " .. addon.NoteChat(entry[NOTE_INDEX])) or ""
+	local counters = addon.HasCounters(entry) and (" (Kills %d, Deaths %d)"):format(entry[3], entry[2]) or ""
+	Print(("%s is %s%s%s."):format(NamedE(entry), addon.Color(entry[1], addon.DLONG[entry[1]]), counters, note))
 	return true
 end
 
@@ -699,76 +702,76 @@ end
 ---------------------------------------------------------------------------
 -- Debug traces (cheap when off: one flag check, no extra events or allocations)
 ---------------------------------------------------------------------------
-local dbgKills, dbgDeaths = false, false
-local KLOG_N = 8
-local klog, klogI = {}, 1
-for i = 1, KLOG_N do klog[i] = { ev = "", guid = "", name = "", fac = "", ok = false, why = "" } end
-local function TracingKills() return ns.debug or dbgKills end
-local function TracingDeaths() return ns.debug or dbgDeaths end
-local function LogKill(ev, guid, name, fac, ok, why)
+local traceKills, traceDeaths = false, false
+local KILL_LOG_CAPACITY = 8
+local killLog, nextKillLogIndex = {}, 1
+for i = 1, KILL_LOG_CAPACITY do killLog[i] = { ev = "", guid = "", name = "", fac = "", ok = false, why = "" } end
+local function TracingKills() return addon.debug or traceKills end
+local function TracingDeaths() return addon.debug or traceDeaths end
+local function LogKill(eventName, guid, name, faction, counted, reason)
 	if not TracingKills() then return end
-	local r = klog[klogI]
-	r.ev, r.guid, r.name, r.fac, r.ok, r.why = ev, guid or "", name or "", fac or "", not not ok, why or ""
-	klogI = klogI % KLOG_N + 1
-	Print("|cff88ccff[debug kills]|r " .. ev
+	local logEntry = killLog[nextKillLogIndex]
+	logEntry.ev, logEntry.guid, logEntry.name, logEntry.fac, logEntry.ok, logEntry.why = eventName, guid or "", name or "", faction or "", not not counted, reason or ""
+	nextKillLogIndex = nextKillLogIndex % KILL_LOG_CAPACITY + 1
+	Print("|cff88ccff[debug kills]|r " .. eventName
 		.. " name=" .. (name ~= "" and name or "?")
 		.. " guid=" .. (guid ~= "" and guid or "?")
-		.. " fac=" .. (fac ~= "" and tostring(fac) or "?")
-		.. (ok and " counted" or " not counted")
-		.. (why ~= "" and (" (" .. why .. ")") or ""))
+		.. " fac=" .. (faction ~= "" and tostring(faction) or "?")
+		.. (counted and " counted" or " not counted")
+		.. (reason ~= "" and (" (" .. reason .. ")") or ""))
 end
-ns.LogKill = LogKill -- used from Honor/PARTY paths below
-local dlog, dlogN = {}, 0
+addon.LogKill = LogKill -- used from Honor/PARTY paths below
+local deathLog, deathLogCount = {}, 0
 local function LogDeath(line)
 	if not TracingDeaths() then return end
-	dlogN = dlogN + 1
-	dlog[dlogN] = line
-	if dlogN > 24 then
-		for i = 1, 12 do dlog[i] = dlog[i + 12] end
-		for i = 13, dlogN do dlog[i] = nil end
-		dlogN = 12
+	deathLogCount = deathLogCount + 1
+	deathLog[deathLogCount] = line
+	if deathLogCount > 24 then
+		for i = 1, 12 do deathLog[i] = deathLog[i + 12] end
+		for i = 13, deathLogCount do deathLog[i] = nil end
+		deathLogCount = 12
 	end
 	Print("|cff88ccff[debug deaths]|r " .. line)
 end
-ns.LogDeath = LogDeath
+addon.LogDeath = LogDeath
 
 -- They killed me: PLAYER_DEAD -> C_DeathRecap
 ---------------------------------------------------------------------------
 local function OnKilledBy(guid, hint)
-	local key, full, fac = ResolveGUID(guid, hint)
-	if SameFaction(fac) then
-		if key then StoreFaction(key, fac) end
-		LogKill("death", guid, full, fac, false, "same faction (duel/FFA ignored)")
-		LogDeath("killer is same faction; ignored guid=" .. tostring(guid) .. " name=" .. tostring(full))
+	local key, fullName, faction = ResolveGUID(guid, hint)
+	if SameFaction(faction) then
+		if key then StoreFaction(key, faction) end
+		LogKill("death", guid, fullName, faction, false, "same faction (duel/FFA ignored)")
+		LogDeath("killer is same faction; ignored guid=" .. tostring(guid) .. " name=" .. tostring(fullName))
 		return
 	end
-	local e = key and db.p[key]
-	if not e then
-		if not opts.auto then
-			LogKill("death", guid, full, fac, false, "auto-add off")
-			LogDeath("unlisted killer, auto-add off guid=" .. tostring(guid) .. " name=" .. tostring(full))
+	local entry = key and savedData.p[key]
+	if not entry then
+		if not options.auto then
+			LogKill("death", guid, fullName, faction, false, "auto-add off")
+			LogDeath("unlisted killer, auto-add off guid=" .. tostring(guid) .. " name=" .. tostring(fullName))
 			return
 		end
-		if not full then
+		if not fullName then
 			Print("You were killed by a player, but their name could not be read.")
 			LogDeath("killer name unreadable guid=" .. tostring(guid))
 			return
 		end
-		key = ns.Set(full, guid, HOSTILE, nil, fac)
-		e = key and db.p[key]
-		if not e then
-			LogKill("death", guid, full, fac, false, "add failed")
+		key = addon.Set(fullName, guid, HOSTILE, nil, faction)
+		entry = key and savedData.p[key]
+		if not entry then
+			LogKill("death", guid, fullName, faction, false, "add failed")
 			return
 		end
 	else
-		StoreFaction(key, fac) -- listed: keep designation; store faction
+		StoreFaction(key, faction) -- listed: keep designation; store faction
 	end
-	e[2] = e[2] + 1
-	LogKill("death", guid, e[NAME], e[FAC] or fac, true, "deaths=" .. tostring(e[2]))
-	GUIDTraits(guid, e)
-	ns.Seen(e)
-	Print(("Killed by %s - %s (Kills %d, Deaths %d)."):format(NamedE(e), ns.Color(e[1], ns.DNAME[e[1]]), e[3], e[2]))
-	ns.Changed()
+	entry[2] = entry[2] + 1
+	LogKill("death", guid, entry[DISPLAY_NAME_INDEX], entry[FACTION_INDEX] or faction, true, "deaths=" .. tostring(entry[2]))
+	GUIDTraits(guid, entry)
+	addon.Seen(entry)
+	Print(("Killed by %s - %s (Kills %d, Deaths %d)."):format(NamedE(entry), addon.Color(entry[1], addon.DNAME[entry[1]]), entry[3], entry[2]))
+	addon.Changed()
 end
 
 local deathToken, deathHandled = 0, true
@@ -776,26 +779,26 @@ local function TryRecap(token, last)
 	if token ~= deathToken or deathHandled then return end
 	local readable, sawPet = false, false
 	if C_DeathRecap and C_DeathRecap.GetRecapEvents then
-		local okc, events = pcall(C_DeathRecap.GetRecapEvents)
-		if okc and ok(events) and type(events) == "table" and #events > 0 then
+		local callSucceeded, events = pcall(C_DeathRecap.GetRecapEvents)
+		if callSucceeded and isReadable(events) and type(events) == "table" and #events > 0 then
 			readable = true
 			for i = 1, #events do -- [1] is the killing blow; skip non-players (pets, NPCs, environment)
-				local ev = events[i]
-				local g = ev and ev.sourceGUID
-				local gOk = ok(g) and type(g) == "string"
+				local eventName = events[i]
+				local g = eventName and eventName.sourceGUID
+				local gOk = isReadable(g) and type(g) == "string"
 				if TracingDeaths() then
-					local src = ev and ev.sourceName
+					local source = eventName and eventName.sourceName
 					LogDeath(("recap[%d] sourceGUID=%s%s sourceName=%s%s"):format(
 						i,
 						gOk and g or tostring(g),
 						(g ~= nil and not gOk) and " (secret/invalid)" or "",
-						ok(src) and tostring(src) or tostring(src),
-						(src ~= nil and not ok(src)) and " (secret)" or ""))
+						isReadable(source) and tostring(source) or tostring(source),
+						(source ~= nil and not isReadable(source)) and " (secret)" or ""))
 				end
 				if gOk then
-					if g:find("^Player%-") and g ~= myGUID then
+					if g:find("^Player%-") and g ~= playerGUID then
 						deathHandled = true
-						OnKilledBy(g, ev.sourceName)
+						OnKilledBy(g, eventName.sourceName)
 						return
 					elseif g:find("^Pet%-") then
 						sawPet = true
@@ -808,10 +811,10 @@ local function TryRecap(token, last)
 	if readable and not sawPet then deathHandled = true; return end -- NPC / environmental death: stay silent
 	if last then
 		deathHandled = true
-		if lastHostile.name and GetTime() - lastHostile.t < 20 then
+		if lastHostileTarget.name and GetTime() - lastHostileTarget.t < 20 then
 			Print(("%s Last hostile player you targeted: %s  (/iff add %s)"):format(
 				sawPet and "A pet landed the kill, so the owner is unknown." or "Couldn't read your killer from the death recap.",
-				lastHostile.name, lastHostile.name))
+				lastHostileTarget.name, lastHostileTarget.name))
 		end
 	end
 end
@@ -820,16 +823,16 @@ end
 -- I killed them: PARTY_KILL (primary), honor-kill message while solo (fallback)
 ---------------------------------------------------------------------------
 local function Credit(key)
-	local e = db.p[key]
-	if not e then return end
-	if SameFaction(e[FAC] or ns.EntryFaction(e)) then return end -- duels / FFA: no credit
+	local entry = savedData.p[key]
+	if not entry then return end
+	if SameFaction(entry[FACTION_INDEX] or addon.EntryFaction(entry)) then return end -- duels / FFA: no credit
 	local now = GetTime()
-	if now - (recentCredit[key] or -100) < 5 then return end
-	recentCredit[key] = now
-	e[3] = e[3] + 1
-	ns.Seen(e)
-	Print(("You killed %s (Kills %d, Deaths %d)."):format(ns.Color(e[1], NamedE(e)), e[3], e[2]))
-	ns.Changed()
+	if now - (lastKillCreditByPlayerKey[key] or -100) < 5 then return end
+	lastKillCreditByPlayerKey[key] = now
+	entry[3] = entry[3] + 1
+	addon.Seen(entry)
+	Print(("You killed %s (Kills %d, Deaths %d)."):format(addon.Color(entry[1], NamedE(entry)), entry[3], entry[2]))
+	addon.Changed()
 end
 
 local function BuildHonorPattern()
@@ -844,65 +847,69 @@ end
 
 -- I killed them: credit a listed player (designation unchanged), or auto-add an unlisted enemy as Hostile.
 local function OnIKilled(guid, nameHint)
-	local key, full, fac = ResolveGUID(guid, nameHint)
-	if SameFaction(fac) then
-		if key then StoreFaction(key, fac) end
-		LogKill("PARTY_KILL", guid, full, fac, false, "same faction (duel/FFA ignored)")
+	local key, fullName, faction = ResolveGUID(guid, nameHint)
+	if SameFaction(faction) then
+		if key then StoreFaction(key, faction) end
+		LogKill("PARTY_KILL", guid, fullName, faction, false, "same faction (duel/FFA ignored)")
 		return
 	end
-	local e = key and db.p[key]
-	if not e then
-		if not opts.auto or not full or not OpposingFaction(fac) then
-			LogKill("PARTY_KILL", guid, full, fac, false, (not opts.auto and "auto-add off")
-				or (not full and "no name")
-				or (not OpposingFaction(fac) and "faction not opposing/unknown")
+	local entry = key and savedData.p[key]
+	if not entry then
+		if not options.auto or not fullName or not OpposingFaction(faction) then
+			LogKill("PARTY_KILL", guid, fullName, faction, false, (not options.auto and "auto-add off")
+				or (not fullName and "no name")
+				or (not OpposingFaction(faction) and "faction not opposing/unknown")
 				or "skipped")
 			return
 		end
-		key = ns.Set(full, guid, HOSTILE, nil, fac)
-		e = key and db.p[key]
-		if not e then LogKill("PARTY_KILL", guid, full, fac, false, "add failed"); return end
+		key = addon.Set(fullName, guid, HOSTILE, nil, faction)
+		entry = key and savedData.p[key]
+		if not entry then LogKill("PARTY_KILL", guid, fullName, faction, false, "add failed"); return end
 	else
-		StoreFaction(key, fac)
+		StoreFaction(key, faction)
 	end
-	if guid then GUIDTraits(guid, e) end
-	local before = e[3]
+	if guid then GUIDTraits(guid, entry) end
+	local before = entry[3]
 	Credit(key)
-	LogKill("PARTY_KILL", guid, e[NAME], e[FAC] or fac, e[3] ~= before, e[3] == before and "deduped" or ("kills=" .. tostring(e[3])))
+	LogKill("PARTY_KILL", guid, entry[DISPLAY_NAME_INDEX], entry[FACTION_INDEX] or faction, entry[3] ~= before, entry[3] == before and "deduped" or ("kills=" .. tostring(entry[3])))
 end
 
 local function HonorFallback(victim)
 	if not victim or victim == "" then return end
-	local key = ns.Find(victim) or ns.Find(victim:match("^[^-]+") or victim)
+	local key = addon.Find(victim) or addon.Find(victim:match("^[^-]+") or victim)
 	if key then
-		local e = db.p[key]
-		local before = e and e[3]
+		local entry = savedData.p[key]
+		local before = entry and entry[3]
 		Credit(key)
-		LogKill("honor", nil, victim, e and e[FAC], e and e[3] ~= before, (e and e[3] == before) and "deduped" or "honor fallback")
+		LogKill("honor", nil, victim, entry and entry[FACTION_INDEX], entry and entry[3] ~= before, (entry and entry[3] == before) and "deduped" or "honor fallback")
 		return
 	end
-	if not opts.auto then LogKill("honor", nil, victim, nil, false, "auto-add off"); return end
+	if not options.auto then LogKill("honor", nil, victim, nil, false, "auto-add off"); return end
 	-- Honor text has no GUID; use a recent sighting of this name to confirm they are an enemy.
-	local want = Key(victim:match("^[^-]+") or victim)
-	local full, fac
-	for _, s in pairs(seen) do
-		if type(s[1]) == "string" and Key(s[1]) == want then
-			full, fac = s[1], s[2]
-			break
+	local victimKey = Key(victim)
+	local oldestAllowedSighting = GetTime() - 60
+	local fullName, faction
+	for _, sighting in pairs(enemySightingsByGUID) do
+		if sighting[3] >= oldestAllowedSighting and Key(sighting[1]) == victimKey then
+			if fullName then
+				LogKill("honor", nil, victim, nil, false, "ambiguous recent sighting")
+				return
+			end
+			fullName, faction = sighting[1], sighting[2]
 		end
 	end
-	if full and OpposingFaction(fac) then
-		key = ns.Set(full, nil, HOSTILE, nil, fac)
+	if fullName and OpposingFaction(faction) then
+		key = addon.Set(fullName, nil, HOSTILE, nil, faction)
 		if key then
-			local e = db.p[key]
-			local before = e and e[3]
+			local entry = savedData.p[key]
+			local before = entry and entry[3]
 			Credit(key)
-			LogKill("honor", nil, victim, fac, e and e[3] ~= before, "honor fallback auto-add")
+			LogKill("honor", nil, victim, faction, entry and entry[3] ~= before, "honor fallback auto-add")
 		else
-			LogKill("honor", nil, victim, fac, false, "auto-add failed")
+			LogKill("honor", nil, victim, faction, false, "auto-add failed")
 		end
 	else
-		LogKill("honor", nil, victim, fac, false, full and "same faction or unknown" or "no recent sighting")
+		LogKill("honor", nil, victim, faction, false, fullName and "same faction or unknown" or "no recent sighting")
 	end
 end
 
@@ -910,65 +917,65 @@ end
 -- Targeting you: listed players whose current target is you
 -- (nameplates, target, mouseover, focus, and group members' targets when ext is on).
 ---------------------------------------------------------------------------
-local aimByUnit, aimCount = {}, {} -- unit token -> key; key -> number of units
-local function AimNotify(key, on, src)
-	local e = key and db.p[key]
-	if not e then return end
-	if ns.debug then
-		Print("|cff88ccff[debug]|r targeting: " .. e[NAME] .. (on and " is targeting you" or " is no longer targeting you")
-			.. (src and (" (" .. src .. ")") or ""))
+local targetingPlayerKeyByUnit, targetingUnitCountByPlayerKey = {}, {} -- unit token -> key; key -> number of units
+local function AimNotify(key, on, source)
+	local entry = key and savedData.p[key]
+	if not entry then return end
+	if addon.debug then
+		Print("|cff88ccff[debug]|r targeting: " .. entry[DISPLAY_NAME_INDEX] .. (on and " is targeting you" or " is no longer targeting you")
+			.. (source and (" (" .. source .. ")") or ""))
 	end
-	if ns.RefreshRecent then ns.RefreshRecent() end
-	if ns.RefreshList then ns.RefreshList() end
+	if addon.RefreshRecent then addon.RefreshRecent() end
+	if addon.RefreshList then addon.RefreshList() end
 end
-local function AimClear(unit, src)
-	local key = aimByUnit[unit]
+local function AimClear(unit, source)
+	local key = targetingPlayerKeyByUnit[unit]
 	if not key then return end
-	aimByUnit[unit] = nil
-	local n = (aimCount[key] or 1) - 1
-	if n <= 0 then aimCount[key] = nil; AimNotify(key, false, src) else aimCount[key] = n end
+	targetingPlayerKeyByUnit[unit] = nil
+	local n = (targetingUnitCountByPlayerKey[key] or 1) - 1
+	if n <= 0 then targetingUnitCountByPlayerKey[key] = nil; AimNotify(key, false, source) else targetingUnitCountByPlayerKey[key] = n end
 end
-local function AimSet(unit, key, src)
-	if aimByUnit[unit] == key then return end
+local function AimSet(unit, key, source)
+	if targetingPlayerKeyByUnit[unit] == key then return end
 	AimClear(unit)
 	if not key then return end
-	aimByUnit[unit] = key
-	aimCount[key] = (aimCount[key] or 0) + 1
-	if aimCount[key] == 1 then AimNotify(key, true, src) end
+	targetingPlayerKeyByUnit[unit] = key
+	targetingUnitCountByPlayerKey[key] = (targetingUnitCountByPlayerKey[key] or 0) + 1
+	if targetingUnitCountByPlayerKey[key] == 1 then AimNotify(key, true, source) end
 end
 local function UnitIsMe(unit)
 	if not unit or not UnitExists or not UnitExists(unit) then return false end
-	local okc, v = pcall(UnitIsUnit, unit, "player")
-	return okc and ok(v) and v
+	local callSucceeded, value = pcall(UnitIsUnit, unit, "player")
+	return callSucceeded and isReadable(value) and value
 end
-local function CheckTargeting(unit, src)
+local function CheckTargeting(unit, source)
 	if not unit then return end
-	local key = ns.UnitKey(unit)
+	local key = addon.UnitKey(unit)
 	local t = unit .. "target"
-	if key and db.p[key] and UnitIsMe(t) then AimSet(unit, key, src or unit) else AimClear(unit, src or unit) end
+	if key and savedData.p[key] and UnitIsMe(t) then AimSet(unit, key, source or unit) else AimClear(unit, source or unit) end
 end
-function ns.IsTargetingMe(key) return key and aimCount[key] ~= nil end
-function ns.ForgetTargeting(key)
+function addon.IsTargetingMe(key) return key and targetingUnitCountByPlayerKey[key] ~= nil end
+function addon.ForgetTargeting(key)
 	if not key then return end
-	for unit, k in pairs(aimByUnit) do if k == key then aimByUnit[unit] = nil end end
-	aimCount[key] = nil
+	for unit, k in pairs(targetingPlayerKeyByUnit) do if k == key then targetingPlayerKeyByUnit[unit] = nil end end
+	targetingUnitCountByPlayerKey[key] = nil
 end
-function ns.DebugTargeting()
+function addon.DebugTargeting()
 	local n = 0
 	Print("|cff88ccff[debug targeting]|r listed players currently seen targeting you:")
-	for key, _ in pairs(aimCount) do
-		local e = db.p[key]
-		if e then
+	for key, _ in pairs(targetingUnitCountByPlayerKey) do
+		local entry = savedData.p[key]
+		if entry then
 			n = n + 1
-			local src = {}
-			for unit, k in pairs(aimByUnit) do if k == key then src[#src + 1] = unit end end
-			table.sort(src)
-			Print("  " .. e[NAME] .. " via " .. (#src > 0 and table.concat(src, ", ") or "?"))
+			local source = {}
+			for unit, k in pairs(targetingPlayerKeyByUnit) do if k == key then source[#source + 1] = unit end end
+			table.sort(source)
+			Print("  " .. entry[DISPLAY_NAME_INDEX] .. " via " .. (#source > 0 and table.concat(source, ", ") or "?"))
 		end
 	end
 	if n == 0 then Print("  none") end
 	Print("  sources: nameplates, your target, mouseover, focus"
-		.. (opts.ext and ", group members' targets (extended scanning on)" or ", group members' targets (turn on /iff ext)"))
+		.. (options.ext and ", group members' targets (extended scanning on)" or ", group members' targets (turn on /iff ext)"))
 end
 
 ---------------------------------------------------------------------------
@@ -982,7 +989,7 @@ end
 -- the original CVar after 2s. Overlapping plays share one saved value and one restore
 -- timer so the CVar is never left altered. Restore also runs on PLAYER_LOGOUT.
 ---------------------------------------------------------------------------
-ns.KOS_SOUNDS = {
+addon.KOS_SOUNDS = {
 	{ key = "None", label = "None" },
 	{ key = "RAID_WARNING", label = "Raid Warning" },
 	{ key = "READY_CHECK", label = "Ready Check" },
@@ -997,94 +1004,94 @@ ns.KOS_SOUNDS = {
 	{ key = "LFG_ROLE_CHECK", label = "Role Check" },
 }
 local kosSoundLabel = {}
-for i = 1, #ns.KOS_SOUNDS do
-	kosSoundLabel[ns.KOS_SOUNDS[i].key] = ns.KOS_SOUNDS[i].label
+for i = 1, #addon.KOS_SOUNDS do
+	kosSoundLabel[addon.KOS_SOUNDS[i].key] = addon.KOS_SOUNDS[i].label
 end
-function ns.KOSSoundLabel(key)
-	return kosSoundLabel[key or (opts and opts.kosSound) or ""] or "Whisper"
+function addon.KOSSoundLabel(key)
+	return kosSoundLabel[key or (options and options.kosSound) or ""] or "Whisper"
 end
-function ns.KOSSoundKey()
-	local k = opts and opts.kosSound
+function addon.KOSSoundKey()
+	local k = options and options.kosSound
 	if not k or k == "" or not kosSoundLabel[k] then return "TELL_MESSAGE" end
 	return k
 end
-function ns.KOSSoundVolume()
-	local v = opts and tonumber(opts.kosSoundVol)
-	if not v then return 100 end
-	if v < 0 then return 0 end
-	if v > 100 then return 100 end
-	return math.floor(v + 0.5)
+function addon.KOSSoundVolume()
+	local value = options and tonumber(options.kosSoundVol)
+	if not value then return 100 end
+	if value < 0 then return 0 end
+	if value > 100 then return 100 end
+	return math.floor(value + 0.5)
 end
 
-local savedSFX, sfxRestore
-function ns.RestoreSoundVolume()
-	if sfxRestore then sfxRestore:Cancel(); sfxRestore = nil end
-	if savedSFX ~= nil and SetCVar then
-		pcall(SetCVar, "Sound_SFXVolume", savedSFX)
+local originalEffectsVolume, effectsVolumeRestoreHandle
+function addon.RestoreSoundVolume()
+	if effectsVolumeRestoreHandle then effectsVolumeRestoreHandle:Cancel(); effectsVolumeRestoreHandle = nil end
+	if originalEffectsVolume ~= nil and SetCVar then
+		pcall(SetCVar, "Sound_SFXVolume", originalEffectsVolume)
 	end
-	savedSFX = nil
+	originalEffectsVolume = nil
 end
-local lastPreview = -1e9
-local lastKosAlert = {}
+local lastSoundPreviewAt = -1e9
+local lastKosAlertByPlayerKey = {}
 local function KitID(key)
 	if not key or key == "None" then return end
 	return SOUNDKIT and SOUNDKIT[key]
 end
 -- Play the configured (or given) kit at the slider volume. preview=true uses a short throttle.
-function ns.PlayKOSSound(key, preview)
-	key = key or ns.KOSSoundKey()
+function addon.PlayKOSSound(key, preview)
+	key = key or addon.KOSSoundKey()
 	if key == "None" then return end
 	local kit = KitID(key)
 	if not kit then return end
-	local volPct = ns.KOSSoundVolume()
-	if volPct <= 0 then return end
+	local volumePercent = addon.KOSSoundVolume()
+	if volumePercent <= 0 then return end
 	local now = GetTime and GetTime() or 0
 	if preview then
-		if now - lastPreview < 0.35 then return end
-		lastPreview = now
+		if now - lastSoundPreviewAt < 0.35 then return end
+		lastSoundPreviewAt = now
 	end
-	local vol = volPct / 100
+	local volumeFraction = volumePercent / 100
 	local played
 	if C_Sound and C_Sound.PlaySoundWithOptions then
-		local okc, success = pcall(C_Sound.PlaySoundWithOptions, {
+		local callSucceeded, success = pcall(C_Sound.PlaySoundWithOptions, {
 			soundKitID = kit,
 			forceNoDuplicates = true,
-			volumeOverride = vol,
+			volumeOverride = volumeFraction,
 		})
-		played = okc and success ~= false
+		played = callSucceeded and success ~= false
 	end
 	if not played and PlaySound then
 		-- Forever SoundDocumentation.lua: PlaySound(kit, uiSoundSubType, forceNoDuplicates, runFinishCallback, overridePriority, volumeOverride)
-		local okc, success = pcall(PlaySound, kit, "SFX", false, false, nil, vol)
-		played = okc and success ~= false
+		local callSucceeded, success = pcall(PlaySound, kit, "SFX", false, false, nil, volumeFraction)
+		played = callSucceeded and success ~= false
 	end
 	if played then return true end
 	-- Fallback: scale the current SFX CVar, play, restore after 2s. Never leave it changed.
 	if GetCVar and SetCVar and PlaySound then
-		if savedSFX == nil then
-			local okc, cur = pcall(GetCVar, "Sound_SFXVolume")
-			if okc then savedSFX = cur end
+		if originalEffectsVolume == nil then
+			local callSucceeded, currentVolume = pcall(GetCVar, "Sound_SFXVolume")
+			if callSucceeded then originalEffectsVolume = currentVolume end
 		end
-		local base = tonumber(savedSFX) or 1
-		pcall(SetCVar, "Sound_SFXVolume", base * vol)
+		local base = tonumber(originalEffectsVolume) or 1
+		pcall(SetCVar, "Sound_SFXVolume", base * volumeFraction)
 		pcall(PlaySound, kit, "SFX")
-		if sfxRestore then sfxRestore:Cancel() end
+		if effectsVolumeRestoreHandle then effectsVolumeRestoreHandle:Cancel() end
 		if C_Timer and C_Timer.After then
-			sfxRestore = C_Timer.After(2, function()
-				sfxRestore = nil
-				ns.RestoreSoundVolume()
+			effectsVolumeRestoreHandle = C_Timer.After(2, function()
+				effectsVolumeRestoreHandle = nil
+				addon.RestoreSoundVolume()
 			end)
 		end
 		return true
 	end
 end
 -- Same trigger as the nearby toast (canToast: nameplate or a group member's target). 60 s per player.
-function ns.AlertKOS(key)
-	if not key or ns.KOSSoundKey() == "None" then return end
+function addon.AlertKOS(key)
+	if not key or addon.KOSSoundKey() == "None" then return end
 	local now = GetTime and GetTime() or 0
-	if now - (lastKosAlert[key] or -1e9) < 60 then return end
-	lastKosAlert[key] = now
-	ns.PlayKOSSound(nil, false)
+	if now - (lastKosAlertByPlayerKey[key] or -1e9) < 60 then return end
+	lastKosAlertByPlayerKey[key] = now
+	addon.PlayKOSSound(nil, false)
 end
 
 ---------------------------------------------------------------------------
@@ -1099,19 +1106,19 @@ local function FmtMem(kb)
 end
 -- Approximate SavedVariables list size: string lengths plus a small per-key / per-field overhead.
 -- This is not a collector reading; the figure is labeled "~".
-function ns.EstimateListMemory()
+function addon.EstimateListMemory()
 	local bytes, n = 0, 0
-	local ents = db and db.p
+	local ents = savedData and savedData.p
 	if not ents then return 0, 0 end
-	for key, e in pairs(ents) do
+	for key, entry in pairs(ents) do
 		n = n + 1
 		bytes = bytes + 40 -- entry table
 		if type(key) == "string" then bytes = bytes + #key + 24 else bytes = bytes + 16 end
-		if type(e) == "table" then
+		if type(entry) == "table" then
 			for i = 1, 16 do
-				local v = e[i]
-				local tv = type(v)
-				if tv == "string" then bytes = bytes + #v + 24
+				local value = entry[i]
+				local tv = type(value)
+				if tv == "string" then bytes = bytes + #value + 24
 				elseif tv == "number" or tv == "boolean" then bytes = bytes + 16
 				else bytes = bytes + 8
 				end
@@ -1122,61 +1129,75 @@ function ns.EstimateListMemory()
 end
 -- scanAddon=true runs UpdateAddOnMemoryUsage (costly); only do that while Options is open.
 -- Two short lines so they fit the Options menu at 1.0 UI scale (a single long line was truncated).
-function ns.MemoryFooterLines(scanAddon)
-	local bytes = ns.EstimateListMemory()
+function addon.MemoryFooterLines(scanAddon)
+	local bytes = addon.EstimateListMemory()
 	local addon = "?"
 	if scanAddon then
 		if UpdateAddOnMemoryUsage then pcall(UpdateAddOnMemoryUsage) end
-		local okc, kb = pcall(function()
+		local callSucceeded, kb = pcall(function()
 			if C_AddOns and C_AddOns.GetAddOnMemoryUsage then
-				return C_AddOns.GetAddOnMemoryUsage(ADDON)
+				return C_AddOns.GetAddOnMemoryUsage(addonName)
 			end
-			if GetAddOnMemoryUsage then return GetAddOnMemoryUsage(ADDON) end
+			if GetAddOnMemoryUsage then return GetAddOnMemoryUsage(addonName) end
 		end)
-		if okc and type(kb) == "number" then addon = FmtMem(kb) end
+		if callSucceeded and type(kb) == "number" then addon = FmtMem(kb) end
 	end
 	return ("List memory: ~%s"):format(FmtMem(bytes / 1024)), ("Addon memory: %s"):format(addon)
 end
-function ns.MemoryFooter(scanAddon)
-	return ns.MemoryFooterLines(scanAddon)
+function addon.MemoryFooter(scanAddon)
+	return addon.MemoryFooterLines(scanAddon)
 end
 
 ---------------------------------------------------------------------------
 -- Proximity detection
 ---------------------------------------------------------------------------
-local function Check(unit, canToast, nameplate)
+local function Check(unit, canToast, nameplate, deferCull)
 	CheckTargeting(unit)
-	local key, full, guid, fac = ns.UnitKey(unit)
-	if not full then return end
-	local hostileFaction = OpposingFaction(fac)
-	if hostileFaction and guid then Remember(guid, full, fac) end
-	if unit == "target" and hostileFaction then lastHostile.name, lastHostile.t = full, GetTime() end
+	local key, fullName, guid, faction = addon.UnitKey(unit)
+	if not fullName then return end
+	local hostileFaction = OpposingFaction(faction)
+	if hostileFaction and guid then Remember(guid, fullName, faction) end
+	if unit == "target" and hostileFaction then lastHostileTarget.name, lastHostileTarget.t = fullName, GetTime() end
 	if not key then return end
-	StoreFaction(key, fac)
-	local e = db.p[key]
-	if not e then return end
-	UnitTraits(unit, e)
-	ns.Seen(e, true)
-	if nameplate and opts.chatplates then ns.Announce(key) end -- shared strict 60 s per-player chat throttle
+	StoreFaction(key, faction)
+	local entry = savedData.p[key]
+	if not entry then return end
+	UnitTraits(unit, entry)
+	addon.Seen(entry, true, deferCull)
+	if nameplate and options.chatplates then addon.Announce(key) end -- shared strict 60 s per-player chat throttle
 	-- KOS alert sound uses the same nearby trigger as the toast (nameplate / group target),
 	-- with its own 60 s per-player throttle, independent of the visual toast.
-	if canToast and e[1] == KOS then ns.AlertKOS(key) end
-	if not opts.toast[e[1]] then return end
-	local now = GetTime()
-	if now - (lastToast[key] or -1e9) < opts.thr then return end
-	lastToast[key] = now -- seeing them via target/mouseover also suppresses a toast for a while
-	if canToast and ns.Toast then ns.Toast(e) end
+	if canToast and entry[1] == KOS then addon.AlertKOS(key) end
+	if options.toast[entry[1]] then
+		local now = GetTime()
+		if now - (lastToastByPlayerKey[key] or -1e9) >= options.thr then
+			lastToastByPlayerKey[key] = now -- seeing them via target/mouseover also suppresses a toast for a while
+			if canToast and addon.Toast then addon.Toast(entry) end
+		end
+	end
+	return true
+end
+
+local activeNameplates = {}
+local nameplateTicker
+
+local function ScanNameplates()
+	local sighted = false
+	for unit in pairs(activeNameplates) do
+		if Check(unit, true, true, true) then sighted = true end
+	end
+	if sighted then addon.CullRecents() end
 end
 
 ---------------------------------------------------------------------------
 -- Events
 ---------------------------------------------------------------------------
-local f = CreateFrame("Frame")
-local H = {}
+local eventFrame = CreateFrame("Frame")
+local eventHandlers = {}
 
-function H.ADDON_LOADED(name)
-	if name ~= ADDON then return end
-	f:UnregisterEvent("ADDON_LOADED")
+function eventHandlers.ADDON_LOADED(name)
+	if name ~= addonName then return end
+	eventFrame:UnregisterEvent("ADDON_LOADED")
 	-- One-time import from legacy SavedVariables still declared in IFF.toc (names unchanged so an
 	-- old file can load). Do not rename these globals; the import path depends on them.
 	if IFFDB == nil and type(KillOnSightDB) == "table" then IFFDB = KillOnSightDB; Print("Imported your previous list.") end
@@ -1184,40 +1205,40 @@ function H.ADDON_LOADED(name)
 	if IFFCharDB == nil and type(KillOnSightCharDB) == "table" then IFFCharDB = KillOnSightCharDB end
 	KillOnSightCharDB = nil
 	IFFDB = IFFDB or {}
-	db = IFFDB
-	db.p = db.p or {}
-	if next(db.p) == nil then db.v = 2 end
+	savedData = IFFDB
+	savedData.p = savedData.p or {}
+	if next(savedData.p) == nil then savedData.v = 2 end
 	Migrate()
-	db.o = db.o or {}
-	opts = db.o
-	local hadKosSound = opts.kosSound ~= nil
-	for k, v in pairs(DEFAULTS) do
-		if opts[k] == nil then
-			if type(v) == "table" then opts[k] = { unpack(v) } else opts[k] = v end
+	savedData.o = savedData.o or {}
+	options = savedData.o
+	local hadKosSound = options.kosSound ~= nil
+	for k, value in pairs(DEFAULTS) do
+		if options[k] == nil then
+			if type(value) == "table" then options[k] = { unpack(value) } else options[k] = value end
 		end
 	end
 	-- Old "Sound for KOS" checkbox: off means no alert sound.
-	if not hadKosSound and opts.sound == false then opts.kosSound = "None" end
-	opts.sound = opts.kosSound ~= "None"
-	opts.recentMax = ns.RecentMax()
-	ns.CullRecents() -- once on load: drop last-seen on anything past the stored cap of 50
+	if not hadKosSound and options.sound == false then options.kosSound = "None" end
+	options.sound = options.kosSound ~= "None"
+	options.recentMax = addon.RecentMax()
+	addon.CullRecents() -- once on load: drop last-seen on anything past the stored cap of 50
 	IFFCharDB = IFFCharDB or {}
-	ns.char = IFFCharDB
-	for key, e in pairs(db.p) do if e[GUID] then byGUID[e[GUID]] = key end end
+	addon.char = IFFCharDB
+	for key, entry in pairs(savedData.p) do if entry[GUID_INDEX] then playerKeyByGUID[entry[GUID_INDEX]] = key end end
 end
 
 -- Extended scanning: group members' targets only (never /who or chat)
-local groupTarget = {}
-function H.UNIT_TARGET(unit)
-	if not ok(unit) or type(unit) ~= "string" then return end
+local groupTargetTokenByUnit = {}
+function eventHandlers.UNIT_TARGET(unit)
+	if not isReadable(unit) or type(unit) ~= "string" then return end
 	CheckTargeting(unit, "UNIT_TARGET")
-	if opts.ext and (unit:find("^party%d$") or unit:find("^raid%d+$")) then
-		local t = groupTarget[unit]
-		if not t then t = unit .. "target"; groupTarget[unit] = t end
+	if options.ext and (unit:find("^party%d$") or unit:find("^raid%d+$")) then
+		local t = groupTargetTokenByUnit[unit]
+		if not t then t = unit .. "target"; groupTargetTokenByUnit[unit] = t end
 		Check(t, true) -- also updates targeting-you for that enemy
 	end
 end
-function ns.ApplyExt()
+function addon.ApplyExt()
 	-- UNIT_TARGET stays registered: it also drives the Targeting You indicator
 end
 
@@ -1225,56 +1246,57 @@ end
 -- Same-faction entries are kept; any leftover Kill on Sight on a same-faction player is clamped to Hostile.
 local function RefreshPlayer()
 	local guid = UnitGUID("player")
-	if ok(guid) then myGUID = guid end
-	local fac = UnitFactionGroup("player")
-	if not PlayableFaction(fac) then fac = nil end
-	local changed = fac ~= myFaction
-	myFaction = fac
-	if not changed or not db or not db.p then return end
+	if isReadable(guid) then playerGUID = guid end
+	local faction = UnitFactionGroup("player")
+	if not PlayableFaction(faction) then faction = nil end
+	local changed = faction ~= playerFaction
+	playerFaction = faction
+	if not changed or not savedData or not savedData.p then return end
 	local clamped = false
-	for key, e in pairs(db.p) do
-		local efac = e[FAC]
-		if not efac and e[GUID] then
-			local okc, _, _, _, race = pcall(GetPlayerInfoByGUID, e[GUID])
-			if okc and ok(race) then efac = RaceFaction(race) end
+	for key, entry in pairs(savedData.p) do
+		local entryFaction = entry[FACTION_INDEX]
+		if not entryFaction and entry[GUID_INDEX] then
+			local callSucceeded, _, _, _, race = pcall(GetPlayerInfoByGUID, entry[GUID_INDEX])
+			if callSucceeded and isReadable(race) then entryFaction = RaceFaction(race) end
 		end
-		if StoreFaction(key, efac, e) then clamped = true end
-		if e[GUID] and not (e[RACE] and e[SEX] and e[CLASS]) then GUIDTraits(e[GUID], e) end
+		if StoreFaction(key, entryFaction, entry) then clamped = true end
+		if entry[GUID_INDEX] and not (entry[RACE_TOKEN_INDEX] and entry[SEX_INDEX] and entry[CLASS_TOKEN_INDEX]) then GUIDTraits(entry[GUID_INDEX], entry) end
 	end
-	if clamped and ns.Changed then ns.Changed() end
+	if clamped and addon.Changed then addon.Changed() end
 end
 
-function H.PLAYER_LOGIN()
+function eventHandlers.PLAYER_LOGIN()
 	RefreshPlayer()
-	ns.QueueGapFill() -- any leftover gaps (GUID not cached yet) fill a few per frame
-	honorPat = BuildHonorPattern()
-	for _, ev in ipairs({ "PLAYER_DEAD", "PARTY_KILL", "CHAT_MSG_COMBAT_HONOR_GAIN", "NAME_PLATE_UNIT_ADDED",
+	addon.QueueGapFill() -- any leftover gaps (GUID not cached yet) fill a few per frame
+	honorMessagePattern = BuildHonorPattern()
+	for _, eventName in ipairs({ "PLAYER_DEAD", "PARTY_KILL", "CHAT_MSG_COMBAT_HONOR_GAIN", "NAME_PLATE_UNIT_ADDED",
 		"NAME_PLATE_UNIT_REMOVED", "PLAYER_TARGET_CHANGED", "UPDATE_MOUSEOVER_UNIT", "PLAYER_FOCUS_CHANGED",
 		"PLAYER_ENTERING_WORLD", "UNIT_TARGET", "NEUTRAL_FACTION_SELECT_RESULT", "PLAYER_LOGOUT" }) do
-		pcall(f.RegisterEvent, f, ev)
+		pcall(eventFrame.RegisterEvent, eventFrame, eventName)
 	end
-	if ns.InitUI then ns.InitUI() end
+	if addon.InitUI then addon.InitUI() end
 	if GetCVar and GetCVar("nameplateShowEnemies") == "0" then
 		Print("Enemy nameplates are off, so nearby players can only be detected when you target or mouse over them. Turn them on with Shift+V (or Options > Nameplates).")
 	end
 end
 
-function H.PLAYER_ENTERING_WORLD()
+function eventHandlers.PLAYER_ENTERING_WORLD()
 	RefreshPlayer()
-	ns.QueueGapFill() -- GUID cache is often warmer after entering the world
+	addon.QueueGapFill() -- GUID cache is often warmer after entering the world
 end
-function H.PLAYER_LOGOUT()
-	if ns.RestoreSoundVolume then ns.RestoreSoundVolume() end
+function eventHandlers.PLAYER_LOGOUT()
+	if nameplateTicker then nameplateTicker:Cancel(); nameplateTicker = nil end
+	if addon.RestoreSoundVolume then addon.RestoreSoundVolume() end
 end
 
-function H.NEUTRAL_FACTION_SELECT_RESULT(success)
+function eventHandlers.NEUTRAL_FACTION_SELECT_RESULT(success)
 	if success == false then return end
 	RefreshPlayer()
-	ns.QueueGapFill()
-	if ns.UpdateButton then ns.UpdateButton() end
+	addon.QueueGapFill()
+	if addon.UpdateButton then addon.UpdateButton() end
 end
 
-function H.PLAYER_DEAD()
+function eventHandlers.PLAYER_DEAD()
 	if not InWorld() then return end
 	deathToken = deathToken + 1
 	deathHandled = false
@@ -1284,124 +1306,140 @@ function H.PLAYER_DEAD()
 	C_Timer.After(3.0, function() TryRecap(t, true) end)
 end
 
-function H.PARTY_KILL(attackerGUID, targetGUID)
-	if not ok(attackerGUID) or not ok(targetGUID) or attackerGUID ~= myGUID then return end
+function eventHandlers.PARTY_KILL(attackerGUID, targetGUID)
+	if not isReadable(attackerGUID) or not isReadable(targetGUID) or attackerGUID ~= playerGUID then return end
 	if type(targetGUID) ~= "string" or not targetGUID:find("^Player%-") or not InWorld() then return end
 	OnIKilled(targetGUID)
 end
 
-local honorQ, honorWaiting = {}, false
+local honorVictimQueue, honorFallbackScheduled = {}, false
 local function RunHonorFallback()
-	honorWaiting = false
-	for i = 1, #honorQ do
-		local v = honorQ[i]; honorQ[i] = nil
-		HonorFallback(v)
+	honorFallbackScheduled = false
+	for i = 1, #honorVictimQueue do
+		local value = honorVictimQueue[i]; honorVictimQueue[i] = nil
+		HonorFallback(value)
 	end
 end
-function H.CHAT_MSG_COMBAT_HONOR_GAIN(text)
-	if not honorPat or not ok(text) or IsInGroup() or not InWorld() then return end
-	local victim = text:match(honorPat)
+function eventHandlers.CHAT_MSG_COMBAT_HONOR_GAIN(text)
+	if not honorMessagePattern or not isReadable(text) or IsInGroup() or not InWorld() then return end
+	local victim = text:match(honorMessagePattern)
 	if victim and victim ~= "" then
-		honorQ[#honorQ + 1] = victim
-		if not honorWaiting then
-			honorWaiting = true
+		honorVictimQueue[#honorVictimQueue + 1] = victim
+		if not honorFallbackScheduled then
+			honorFallbackScheduled = true
 			C_Timer.After(1, RunHonorFallback) -- let PARTY_KILL win if it fires first
 		end
 	end
 end
 
-function H.NAME_PLATE_UNIT_ADDED(unit) if ok(unit) then Check(unit, true, true) end end
-function H.NAME_PLATE_UNIT_REMOVED(unit) if ok(unit) then AimClear(unit, "plate-removed") end end
-function H.UPDATE_MOUSEOVER_UNIT() Check("mouseover", false) end
-function H.PLAYER_FOCUS_CHANGED() CheckTargeting("focus", "focus") end
-function H.PLAYER_TARGET_CHANGED()
-	Check("target", false)
-	local key = ns.UnitKey("target")
-	if key then ns.Announce(key) end
-	if ns.UpdateButton then ns.UpdateButton() end
+function eventHandlers.NAME_PLATE_UNIT_ADDED(unit)
+	if not isReadable(unit) then return end
+	activeNameplates[unit] = true
+	if not nameplateTicker then
+		nameplateTicker = C_Timer.NewTicker(1, ScanNameplates)
+	end
+	Check(unit, true, true)
 end
 
-f:SetScript("OnEvent", function(_, event, ...) H[event](...) end)
-f:RegisterEvent("ADDON_LOADED")
-f:RegisterEvent("PLAYER_LOGIN")
+function eventHandlers.NAME_PLATE_UNIT_REMOVED(unit)
+	if not isReadable(unit) then return end
+	activeNameplates[unit] = nil
+	AimClear(unit, "plate-removed")
+	if nameplateTicker and not next(activeNameplates) then
+		nameplateTicker:Cancel()
+		nameplateTicker = nil
+	end
+end
+function eventHandlers.UPDATE_MOUSEOVER_UNIT() Check("mouseover", false) end
+function eventHandlers.PLAYER_FOCUS_CHANGED() CheckTargeting("focus", "focus") end
+function eventHandlers.PLAYER_TARGET_CHANGED()
+	Check("target", false)
+	local key = addon.UnitKey("target")
+	if key then addon.Announce(key) end
+	if addon.UpdateButton then addon.UpdateButton() end
+end
+
+eventFrame:SetScript("OnEvent", function(_, event, ...) eventHandlers[event](...) end)
+eventFrame:RegisterEvent("ADDON_LOADED")
+eventFrame:RegisterEvent("PLAYER_LOGIN")
 
 -- Wipe every listed player (designations, counters, notes, guild, sightings) but keep options and window positions.
-function ns.NukeList()
+function addon.NukeList()
 	local n = 0
-	for _ in pairs(db.p) do n = n + 1 end
-	wipe(db.p)
-	wipe(byGUID)
-	wipe(seen); seenN = 0
-	wipe(lastToast); wipe(recentCredit)
-	wipe(lastAnnounce); wipe(lastKosAlert)
-	wipe(honorQ); honorWaiting = false
-	lastHostile = { t = 0 }
-	wipe(fillQ); wipe(fillQueued); fillPending = false
-	wipe(aimByUnit); wipe(aimCount)
+	for _ in pairs(savedData.p) do n = n + 1 end
+	wipe(savedData.p)
+	wipe(playerKeyByGUID)
+	wipe(enemySightingsByGUID); enemySightingCount = 0
+	wipe(lastToastByPlayerKey); wipe(lastKillCreditByPlayerKey)
+	wipe(lastAnnouncementByPlayerKey); wipe(lastKosAlertByPlayerKey)
+	wipe(honorVictimQueue); honorFallbackScheduled = false
+	lastHostileTarget = { t = 0 }
+	wipe(guidFillQueue); wipe(guidFillQueued); guidFillScheduled = false
+	wipe(targetingPlayerKeyByUnit); wipe(targetingUnitCountByPlayerKey)
 	if n == 0 then
 		Print("The list is already empty.")
 	else
 		Print(n == 1 and "Wiped 1 player from the list." or ("Wiped %d players from the list."):format(n))
 	end
-	ns.Changed()
+	addon.Changed()
 	return n
 end
 
 ---------------------------------------------------------------------------
 -- Slash commands
 ---------------------------------------------------------------------------
-local DWORD = { f = FRIENDLY, friendly = FRIENDLY, h = HOSTILE, hostile = HOSTILE, k = KOS, kos = KOS }
+local DESIGNATION_BY_WORD = { f = FRIENDLY, friendly = FRIENDLY, h = HOSTILE, hostile = HOSTILE, k = KOS, kos = KOS }
 
 -- "Name Surname"
 -- Returns key, nil (empty), or false (refused). Character names never contain digits, so a
 -- trailing number (e.g. "/iff set Name Surname 5") is rejected instead of becoming part of the name.
-function ns.AddByName(text, d)
+function addon.AddByName(text, designation)
 	text = text and strtrim(text) or ""
 	if text == "" then return end
 	if text:find("%d") then
 		Print("Names can't contain numbers (kill counters can't be set by hand). Use: /iff add Name Surname [f|h|kos]")
 		return false
 	end
-	local k = ns.Set(text, nil, d)
+	local k = addon.Set(text, nil, designation)
 	if k then -- typed the name of the current target: treat as a unit add (faction check + sighting)
-		local _, tfull = ns.UnitKey("target")
-		if tfull and Key(tfull) == k then return ns.SetUnit("target", d) end
+		local _, tfull = addon.UnitKey("target")
+		if tfull and Key(tfull) == k then return addon.SetUnit("target", designation) end
 	end
 	return k
 end
 
 
 -- Cheap: only runs when the player types /iff debug level (or faction). No extra events.
-function ns.DebugLevel(unit)
+function addon.DebugLevel(unit)
 	unit = unit or "target"
 	Print("|cff88ccff[debug level]|r unit=" .. unit)
 	if UnitLevel then
-		local okc, lvl = pcall(UnitLevel, unit)
-		local sec = lvl ~= nil and issecret(lvl)
-		Print("  UnitLevel ok=" .. tostring(okc) .. " secret=" .. tostring(not not sec)
-			.. " raw=" .. (okc and not sec and tostring(lvl) or "?")
-			.. (okc and not sec and type(lvl) == "number" and lvl < 0 and " (skull/??)" or ""))
+		local callSucceeded, level = pcall(UnitLevel, unit)
+		local sec = level ~= nil and isSecretValue(level)
+		Print("  UnitLevel ok=" .. tostring(callSucceeded) .. " secret=" .. tostring(not not sec)
+			.. " raw=" .. (callSucceeded and not sec and tostring(level) or "?")
+			.. (callSucceeded and not sec and type(level) == "number" and level < 0 and " (skull/??)" or ""))
 	else
 		Print("  UnitLevel is not available")
 	end
 	if unit == "player" then return end
-	local key, full = ns.UnitKey(unit)
-	local e = key and db.p[key]
-	Print("  stored=" .. (e and (ns.LevelText(e) ~= "" and ns.LevelText(e) or "(none)") or (full and "not listed" or "no player")))
+	local key, fullName = addon.UnitKey(unit)
+	local entry = key and savedData.p[key]
+	Print("  stored=" .. (entry and (addon.LevelText(entry) ~= "" and addon.LevelText(entry) or "(none)") or (fullName and "not listed" or "no player")))
 end
 
-function ns.DebugCmd(rest)
+function addon.DebugCmd(rest)
 	rest = strtrim(rest or "")
 	if rest == "targeting" then
-		ns.DebugTargeting()
+		addon.DebugTargeting()
 		return
 	end
 	if rest == "kills" then
-		dbgKills = not dbgKills
-		Print("|cff88ccff[debug kills]|r tracing " .. (dbgKills and "on" or "off") .. " (PARTY_KILL and honor-gain fallback)")
+		traceKills = not traceKills
+		Print("|cff88ccff[debug kills]|r tracing " .. (traceKills and "on" or "off") .. " (PARTY_KILL and honor-gain fallback)")
 		local n = 0
-		for i = 0, KLOG_N - 1 do
-			local r = klog[(klogI + i - 1 - 1) % KLOG_N + 1]
+		for i = 0, KILL_LOG_CAPACITY - 1 do
+			local r = killLog[(nextKillLogIndex + i - 1 - 1) % KILL_LOG_CAPACITY + 1]
 			if r and r.ev ~= "" then
 				n = n + 1
 				Print(("  %s  %s  guid=%s  fac=%s  %s%s"):format(
@@ -1415,75 +1453,75 @@ function ns.DebugCmd(rest)
 		return
 	end
 	if rest == "deaths" then
-		dbgDeaths = not dbgDeaths
-		Print("|cff88ccff[debug deaths]|r tracing " .. (dbgDeaths and "on" or "off") .. " (death recap fields, secret status)")
-		if dlogN == 0 then
+		traceDeaths = not traceDeaths
+		Print("|cff88ccff[debug deaths]|r tracing " .. (traceDeaths and "on" or "off") .. " (death recap fields, secret status)")
+		if deathLogCount == 0 then
 			Print("  no recap parsed yet (enable tracing, then die in PvP)")
 		else
-			for i = 1, dlogN do Print("  " .. dlog[i]) end
+			for i = 1, deathLogCount do Print("  " .. deathLog[i]) end
 		end
 		return
 	end
 	if rest == "faction" then
-		Print("|cff88ccff[debug faction]|r yours=" .. tostring(myFaction or "unknown/neutral"))
-		local key, full, guid, fac = ns.UnitKey("target")
-		if not full then
+		Print("|cff88ccff[debug faction]|r yours=" .. tostring(playerFaction or "unknown/neutral"))
+		local key, fullName, guid, faction = addon.UnitKey("target")
+		if not fullName then
 			Print("  no player targeted")
 			return
 		end
-		local e = key and db.p[key]
-		local raceTok, raceLoc
+		local entry = key and savedData.p[key]
+		local raceToken, localizedRaceName
 		if UnitRace then
-			local okc, loc, tok = pcall(UnitRace, "target")
-			if okc then raceLoc, raceTok = loc, tok end
+			local callSucceeded, loc, tok = pcall(UnitRace, "target")
+			if callSucceeded then localizedRaceName, raceToken = loc, tok end
 		end
-		Print("  target=" .. tostring(full) .. " guid=" .. tostring(guid or "?")
-			.. " UnitFactionGroup=" .. tostring(fac or "nil/secret"))
-		Print("  UnitRace=" .. tostring(raceLoc or "?") .. " token=" .. tostring(raceTok or "?"))
-		local mapped = raceTok and RaceFaction(raceTok)
+		Print("  target=" .. tostring(fullName) .. " guid=" .. tostring(guid or "?")
+			.. " UnitFactionGroup=" .. tostring(faction or "nil/secret"))
+		Print("  UnitRace=" .. tostring(localizedRaceName or "?") .. " token=" .. tostring(raceToken or "?"))
+		local mapped = raceToken and RaceFaction(raceToken)
 		Print("  race-map faction=" .. (mapped ~= nil and tostring(mapped) or "nil (unknown or both-faction race, e.g. Skyborne)"))
-		if e then
-			Print("  stored faction=" .. tostring(e[FAC] or "nil")
-				.. " EntryFaction=" .. tostring(ns.EntryFaction(e) or "nil")
-				.. " designation=" .. ns.DNAME[e[1]]
-				.. " level=" .. (ns.LevelText(e) ~= "" and ns.LevelText(e) or "nil"))
+		if entry then
+			Print("  stored faction=" .. tostring(entry[FACTION_INDEX] or "nil")
+				.. " EntryFaction=" .. tostring(addon.EntryFaction(entry) or "nil")
+				.. " designation=" .. addon.DNAME[entry[1]]
+				.. " level=" .. (addon.LevelText(entry) ~= "" and addon.LevelText(entry) or "nil"))
 		else
 			Print("  not on the list")
 		end
-		if (raceTok == "Skyborne" or (raceLoc and tostring(raceLoc):find("Skyborne"))) then
+		if (raceToken == "Skyborne" or (localizedRaceName and tostring(localizedRaceName):find("Skyborne"))) then
 			Print("  Skyborne is on both factions; color and section use stored UnitFactionGroup, not the race token")
 		end
-		ns.DebugLevel("target")
+		addon.DebugLevel("target")
 		return
 	end
 	if rest == "level" then
-		ns.DebugLevel("target")
+		addon.DebugLevel("target")
 		return
 	end
 	if rest == "guild" then
-		local key, full = ns.UnitKey("target")
-		Print("|cff88ccff[debug guild]|r target=" .. tostring(full or "none"))
+		local key, fullName = addon.UnitKey("target")
+		Print("|cff88ccff[debug guild]|r target=" .. tostring(fullName or "none"))
 		if GetGuildInfo then
-			local okc, name = pcall(GetGuildInfo, "target")
-			local sec = name ~= nil and issecret(name)
-			Print("  GetGuildInfo ok=" .. tostring(okc) .. " secret=" .. tostring(not not sec)
-				.. " value=" .. (okc and not sec and tostring(name or "(empty)") or "?"))
+			local callSucceeded, name = pcall(GetGuildInfo, "target")
+			local sec = name ~= nil and isSecretValue(name)
+			Print("  GetGuildInfo ok=" .. tostring(callSucceeded) .. " secret=" .. tostring(not not sec)
+				.. " value=" .. (callSucceeded and not sec and tostring(name or "(empty)") or "?"))
 		end
-		local e = key and db.p[key]
-		Print("  stored=" .. tostring(e and e[GUILD] or (e and "(none)" or "not listed")))
+		local entry = key and savedData.p[key]
+		Print("  stored=" .. tostring(entry and entry[GUILD_INDEX] or (entry and "(none)" or "not listed")))
 		return
 	end
 	if rest == "gapfill" or rest == "gap" then
 		Print("|cff88ccff[debug gapfill]|r entries with a GUID still missing race, gender, class or faction:")
 		local n = 0
-		for key, e in pairs(db.p) do
-			if e[GUID] and not (e[RACE] and e[SEX] and e[CLASS] and e[FAC]) then
+		for key, entry in pairs(savedData.p) do
+			if entry[GUID_INDEX] and not (entry[RACE_TOKEN_INDEX] and entry[SEX_INDEX] and entry[CLASS_TOKEN_INDEX] and entry[FACTION_INDEX]) then
 				n = n + 1
-				Print("  " .. e[NAME] .. " guid=" .. tostring(e[GUID])
-					.. " race=" .. tostring(e[RACE] or "-")
-					.. " sex=" .. tostring(e[SEX] or "-")
-					.. " class=" .. tostring(e[CLASS] or "-")
-					.. " fac=" .. tostring(e[FAC] or "-"))
+				Print("  " .. entry[DISPLAY_NAME_INDEX] .. " guid=" .. tostring(entry[GUID_INDEX])
+					.. " race=" .. tostring(entry[RACE_TOKEN_INDEX] or "-")
+					.. " sex=" .. tostring(entry[SEX_INDEX] or "-")
+					.. " class=" .. tostring(entry[CLASS_TOKEN_INDEX] or "-")
+					.. " fac=" .. tostring(entry[FACTION_INDEX] or "-"))
 			end
 		end
 		if n == 0 then Print("  none (all GUID entries are complete, or no GUIDs stored)") end
@@ -1491,13 +1529,13 @@ function ns.DebugCmd(rest)
 	end
 	if rest == "recent" then
 		Print("|cff88ccff[debug recent]|r click-to-target /targetexact on visible Recent rows:")
-		if not ns.RecentShown or not ns.RecentShown() then
+		if not addon.RecentShown or not addon.RecentShown() then
 			Print("  Recent window is hidden")
 			return
 		end
 		local dumped = 0
-		if ns.DebugRecentRows then
-			dumped = ns.DebugRecentRows()
+		if addon.DebugRecentRows then
+			dumped = addon.DebugRecentRows()
 		end
 		if dumped == 0 then Print("  no visible rows") end
 		return
@@ -1506,11 +1544,11 @@ function ns.DebugCmd(rest)
 		Print("Unknown debug command. See /iff help.")
 		return
 	end
-	ns.debug = not ns.debug
-	Print("Debug: " .. (ns.debug and "on - target someone to see why the button is shown/hidden; targeting-you changes also print; kill/death traces are recorded" or "off"))
-	if ns.debug then
-		if ns.UpdateButton then ns.UpdateButton() end
-		ns.DebugTargeting()
+	addon.debug = not addon.debug
+	Print("Debug: " .. (addon.debug and "on - target someone to see why the button is shown/hidden; targeting-you changes also print; kill/death traces are recorded" or "off"))
+	if addon.debug then
+		if addon.UpdateButton then addon.UpdateButton() end
+		addon.DebugTargeting()
 	end
 end
 
@@ -1534,70 +1572,70 @@ local function Help()
 	Print("/iff ext - toggle extended scanning (party/raid members' targets)")
 	Print("/iff toastsize <50-200|reset> | buttonsize <50-200|reset> - size of the toast / target buttons in percent")
 	Print("/iff chatplates - also print the player chat message when a listed player's nameplate appears (60 s per player)")
-	Print("/iff throttle <seconds> - repeat-toast delay per player (now " .. opts.thr .. ")")
+	Print("/iff throttle <seconds> - repeat-toast delay per player (now " .. options.thr .. ")")
 end
 
 SLASH_IFF1 = "/iff"
-function ns.SlashCmd(msg) SlashCmdList.IFF(msg) end
-SlashCmdList.IFF = function(msg)
-	msg = strtrim(msg or "")
-	local cmd, rest = msg:match("^(%S*)%s*(.-)$")
-	cmd = cmd:lower()
-	if cmd == "" or cmd == "list" then
-		ns.ToggleList()
-	elseif cmd == "add" or cmd == "set" then
-		local d = HOSTILE
+function addon.SlashCmd(message) SlashCmdList.IFF(message) end
+SlashCmdList.IFF = function(message)
+	message = strtrim(message or "")
+	local command, rest = message:match("^(%S*)%s*(.-)$")
+	command = command:lower()
+	if command == "" or command == "list" then
+		addon.ToggleList()
+	elseif command == "add" or command == "set" then
+		local designation = HOSTILE
 		local head, last = rest:match("^(.-)%s*(%S+)$")
-		if last and DWORD[last:lower()] then d = DWORD[last:lower()]; rest = head end
+		if last and DESIGNATION_BY_WORD[last:lower()] then designation = DESIGNATION_BY_WORD[last:lower()]; rest = head end
 		local key
-		if rest == "" then key = ns.SetUnit("target", d) else key = ns.AddByName(rest, d) end
+		if rest == "" then key = addon.SetUnit("target", designation) else key = addon.AddByName(rest, designation) end
 		if key == nil then Print("Target a player or give a name.") end
-	elseif cmd == "remove" or cmd == "del" then
+	elseif command == "remove" or command == "del" then
 		local key
-		if rest == "" then key = ns.UnitKey("target") else key = ns.Find(rest) end
-		if key and db.p[key] then ns.Set(nil, nil, nil, key) else Print("Not on the list.") end
-	elseif cmd == "recent" then
-		ns.RecentCmd(rest:lower())
-	elseif cmd == "ext" then
-		opts.ext = not opts.ext
-		ns.ApplyExt()
-		Print("Extended scanning (group members' targets): " .. (opts.ext and "on" or "off"))
-	elseif cmd == "toast" and DWORD[rest:lower()] then
-		local d = DWORD[rest:lower()]
-		opts.toast[d] = not opts.toast[d]
-		Print(("Toasts for %s: %s"):format(ns.DNAME[d], opts.toast[d] and "on" or "off"))
-	elseif cmd == "debug" then
-		ns.DebugCmd(rest:lower())
-	elseif cmd == "button" then
-		ns.ButtonCmd(rest:lower())
-	elseif cmd == "toastsize" or cmd == "buttonsize" then
-		local pct = rest:lower() == "reset" and 100 or tonumber((rest:gsub("%%", "")))
-		if pct then ns.SetScalePct(cmd == "toastsize" and "toast" or "button", pct)
-		else Print("Usage: /iff " .. cmd .. " <50-200> (percent, or reset)") end
-	elseif cmd == "chatplates" then
-		opts.chatplates = not opts.chatplates
-		Print("Chat message when a listed player's nameplate appears: " .. (opts.chatplates and "on" or "off"))
-	elseif cmd == "sound" then
-		if ns.KOSSoundKey() ~= "None" then
-			opts.kosSoundPrev = opts.kosSound
-			opts.kosSound = "None"
-			opts.sound = false
+		if rest == "" then key = addon.UnitKey("target") else key = addon.Find(rest) end
+		if key and savedData.p[key] then addon.Set(nil, nil, nil, key) else Print("Not on the list.") end
+	elseif command == "recent" then
+		addon.RecentCmd(rest:lower())
+	elseif command == "ext" then
+		options.ext = not options.ext
+		addon.ApplyExt()
+		Print("Extended scanning (group members' targets): " .. (options.ext and "on" or "off"))
+	elseif command == "toast" and DESIGNATION_BY_WORD[rest:lower()] then
+		local designation = DESIGNATION_BY_WORD[rest:lower()]
+		options.toast[designation] = not options.toast[designation]
+		Print(("Toasts for %s: %s"):format(addon.DNAME[designation], options.toast[designation] and "on" or "off"))
+	elseif command == "debug" then
+		addon.DebugCmd(rest:lower())
+	elseif command == "button" then
+		addon.ButtonCmd(rest:lower())
+	elseif command == "toastsize" or command == "buttonsize" then
+		local percent = rest:lower() == "reset" and 100 or tonumber((rest:gsub("%%", "")))
+		if percent then addon.SetScalePct(command == "toastsize" and "toast" or "button", percent)
+		else Print("Usage: /iff " .. command .. " <50-200> (percent, or reset)") end
+	elseif command == "chatplates" then
+		options.chatplates = not options.chatplates
+		Print("Chat message when a listed player's nameplate appears: " .. (options.chatplates and "on" or "off"))
+	elseif command == "sound" then
+		if addon.KOSSoundKey() ~= "None" then
+			options.kosSoundPrev = options.kosSound
+			options.kosSound = "None"
+			options.sound = false
 			Print("KOS alert sound: off")
 		else
-			opts.kosSound = opts.kosSoundPrev or "TELL_MESSAGE"
-			opts.sound = opts.kosSound ~= "None"
-			Print("KOS alert sound: " .. ns.KOSSoundLabel(opts.kosSound))
+			options.kosSound = options.kosSoundPrev or "TELL_MESSAGE"
+			options.sound = options.kosSound ~= "None"
+			Print("KOS alert sound: " .. addon.KOSSoundLabel(options.kosSound))
 		end
-	elseif cmd == "auto" or cmd == "inst" then
-		opts[cmd] = not opts[cmd]
-		if cmd == "auto" then
-			Print("Auto-add unlisted enemies I kill or who kill me: " .. (opts.auto and "on" or "off"))
+	elseif command == "auto" or command == "inst" then
+		options[command] = not options[command]
+		if command == "auto" then
+			Print("Auto-add unlisted enemies I kill or who kill me: " .. (options.auto and "on" or "off"))
 		else
-			Print(cmd .. ": " .. (opts[cmd] and "on" or "off"))
+			Print(command .. ": " .. (options[command] and "on" or "off"))
 		end
-	elseif cmd == "throttle" and tonumber(rest) then
-		opts.thr = math.max(10, tonumber(rest))
-		Print("Throttle: " .. opts.thr .. "s")
+	elseif command == "throttle" and tonumber(rest) then
+		options.thr = math.max(10, tonumber(rest))
+		Print("Throttle: " .. options.thr .. "s")
 	else
 		Help()
 	end

@@ -6,12 +6,14 @@ Each player is **Friendly** (green), **Hostile** (orange), or **Kill on Sight / 
 
 IFF also records Kills (times you killed them) and Deaths (times they killed you) — those numbers are not editable — plus race, gender, class, level, guild, and an optional note when it sees the player.
 
+The solo honor fallback only auto-adds an unlisted enemy when the full name matches a single cached enemy sighting from the past 60 seconds.
+
 ## Install
 
 1. Quit the game.
 2. Copy the `IFF` folder to `World of Warcraft\_forever_\Interface\AddOns\` so the result is `AddOns\IFF\IFF.toc`.
 3. Start the client (a full restart; `/reload` is not enough for a new addon) and enable IFF in the AddOns list.
-4. Turn on enemy nameplates (Shift+V). Nearby detection depends on them.
+4. Turn on enemy nameplates (Shift+V). IFF checks them as they appear and rechecks active nameplates once a second. A player who stays visible can trigger another alert after its cooldown.
 
 ## Using the list
 
@@ -112,4 +114,4 @@ No command or menu sets the kill counters.
 
 ## Saved data
 
-Account-wide in `IFFDB`: the list (`designation, deaths, kills, name, lastGUID, lastSeen, lastZone, faction, race, sex, class, note, guild, level`) and settings, including the KOS sound, volume, and Recent max entries. Per character in `IFFCharDB`: window and button positions, button lock/always/size, and Recent window state. Older saves without newer fields remain valid.
+Account-wide in `IFFDB`: the list (`designation, deaths, kills, name, lastGUID, lastSeen, lastZone, faction, race token, sex, class token, note, guild, level, localized race name`) and settings, including the KOS sound, volume, and Recent max entries. Per character in `IFFCharDB`: window and button positions, button lock/always/size, and Recent window state. Older saves without newer fields remain valid.

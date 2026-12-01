@@ -1,57 +1,57 @@
 -- IFF (Identification Friend or Foe): target button, toast, tooltip line, unit-menu entries, list window, Recent window (all lazy).
-local _, ns = ...
-local ok = ns.ok
-local FRIENDLY, HOSTILE, KOS = ns.FRIENDLY, ns.HOSTILE, ns.KOS
+local _, addon = ...
+local isReadable = addon.ok
+local FRIENDLY, HOSTILE, KOS = addon.FRIENDLY, addon.HOSTILE, addon.KOS
 local LETTER = { "F", "H", "K" }
 local YOU_TEXT = "< Targeting You >" -- literal; distinct red on Recent (after zone) and the main list
-ns.YOU_TEXT = YOU_TEXT
+addon.YOU_TEXT = YOU_TEXT
 local YOU_R, YOU_G, YOU_B = 1, 0.2, 0.2
 -- Same path for the list portrait and the minimap button. Classic-era hunter Sniper Shot (scope/reticle).
 local IFF_ICON = "Interface\\Icons\\Ability_Hunter_SniperShot"
-ns.ICON = IFF_ICON
-local function ApplyYouMark(fs, on)
-	if not fs then return end
+addon.ICON = IFF_ICON
+local function ApplyYouMark(fontString, on)
+	if not fontString then return end
 	if on then
-		fs:SetText(YOU_TEXT)
-		fs:SetTextColor(YOU_R, YOU_G, YOU_B)
-		fs:Show()
+		fontString:SetText(YOU_TEXT)
+		fontString:SetTextColor(YOU_R, YOU_G, YOU_B)
+		fontString:Show()
 	else
-		fs:SetText("")
-		fs:Hide()
+		fontString:SetText("")
+		fontString:Hide()
 	end
 end
 -- Tooltip note lines keep stored newlines; wrap each line.
-local function AddNoteLines(tt, note, r, g, b, prefix)
-	if not note or note == "" or not tt then return end
+local function AddNoteLines(tooltip, note, r, g, b, prefix)
+	if not note or note == "" or not tooltip then return end
 	r, g, b = r or 0.65, g or 0.65, b or 0.65
 	local first = true
 	for line in (note .. "\n"):gmatch("(.-)\n") do
 		if first then
-			tt:AddLine((prefix or "Note: ") .. line, r, g, b, true)
+			tooltip:AddLine((prefix or "Note: ") .. line, r, g, b, true)
 			first = false
 		else
-			tt:AddLine(line, r, g, b, true)
+			tooltip:AddLine(line, r, g, b, true)
 		end
 	end
 end
 local BACKDROP = { bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 }
-local BTN_DEFAULT = { "TOP", "TOP", 0, -120 }       -- top-center, easy to find
+local DEFAULT_TARGET_BUTTON_POSITION = { "TOP", "TOP", 0, -120 }       -- top-center, easy to find
 local VALID_POINT = { TOP = true, BOTTOM = true, LEFT = true, RIGHT = true, CENTER = true,
 	TOPLEFT = true, TOPRIGHT = true, BOTTOMLEFT = true, BOTTOMRIGHT = true }
 
-local function Line(e)
-	local label = ns.Color(e[1], ns.DLONG[e[1]])
-	if ns.HasCounters and not ns.HasCounters(e) then return label end
-	return ("%s  |cffccccccKills %d · Deaths %d|r"):format(label, e[3], e[2])
+local function Line(entry)
+	local label = addon.Color(entry[1], addon.DLONG[entry[1]])
+	if addon.HasCounters and not addon.HasCounters(entry) then return label end
+	return ("%s  |cffccccccKills %d · Deaths %d|r"):format(label, entry[3], entry[2])
 end
 
 -- Place a frame from a saved {point, relPoint, x, y}; fall back to default if invalid or off-screen.
-local function PlaceFrame(frame, pos, default)
+local function PlaceFrame(frame, position, default)
 	frame:ClearAllPoints()
-	local valid = type(pos) == "table" and VALID_POINT[pos[1]] and VALID_POINT[pos[2]]
-		and type(pos[3]) == "number" and type(pos[4]) == "number"
+	local valid = type(position) == "table" and VALID_POINT[position[1]] and VALID_POINT[position[2]]
+		and type(position[3]) == "number" and type(position[4]) == "number"
 	if valid then
-		frame:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4])
+		frame:SetPoint(position[1], UIParent, position[2], position[3], position[4])
 		local l, b, w, h = frame:GetLeft(), frame:GetBottom(), UIParent:GetWidth(), UIParent:GetHeight()
 		if type(l) == "number" and type(w) == "number" and (l < -20 or b < -20 or l > w - 5 or b > h - 5) then valid = false end
 		if not valid then frame:ClearAllPoints() end
@@ -63,231 +63,231 @@ end
 ---------------------------------------------------------------------------
 -- Designation menu entries (shared by target button, list rows, unit popup menus)
 ---------------------------------------------------------------------------
-local function AllowKos(e, fac)
-	if fac and ns.SameFaction(fac) then return false end
-	if e and ns.EntryFaction and ns.SameFaction(ns.EntryFaction(e)) then return false end
+local function AllowKos(entry, faction)
+	if faction and addon.SameFaction(faction) then return false end
+	if entry and addon.EntryFaction and addon.SameFaction(addon.EntryFaction(entry)) then return false end
 	return true
 end
-local function NextDesignation(e)
-	if not AllowKos(e) then
-		return e[1] == FRIENDLY and HOSTILE or FRIENDLY
+local function NextDesignation(entry)
+	if not AllowKos(entry) then
+		return entry[1] == FRIENDLY and HOSTILE or FRIENDLY
 	end
-	return e[1] % 3 + 1
+	return entry[1] % 3 + 1
 end
-local function AddDesignationEntries(root, getD, setD, allowKos)
-	local maxD = (allowKos == false) and 2 or 3
-	for d = 1, maxD do
-		root:CreateRadio(ns.Color(d, ns.DLONG[d]), function() return getD() == d end, function() setD(d) end, d)
+local function AddDesignationEntries(root, getDesignation, setDesignation, allowKos)
+	local maxDesignation = (allowKos == false) and 2 or 3
+	for designation = 1, maxDesignation do
+		root:CreateRadio(addon.Color(designation, addon.DLONG[designation]), function() return getDesignation() == designation end, function() setDesignation(designation) end, designation)
 	end
-	if getD() then root:CreateButton("Remove from list", function() setD(nil) end) end
+	if getDesignation() then root:CreateButton("Remove from list", function() setDesignation(nil) end) end
 end
 
-local function DesignationMenu(owner, title, getD, setD, allowKos)
+local function DesignationMenu(owner, title, getDesignation, setDesignation, allowKos)
 	MenuUtil.CreateContextMenu(owner, function(_, root)
 		root:CreateTitle(title)
-		AddDesignationEntries(root, getD, setD, allowKos)
+		AddDesignationEntries(root, getDesignation, setDesignation, allowKos)
 	end)
 end
 
 ---------------------------------------------------------------------------
 -- Target button (per-character: pos, always show, lock)
 ---------------------------------------------------------------------------
-local btn, toast -- target button row, nearby toast (both lazy)
-local function BC()
-	local c = ns.char
-	if c.posv ~= 2 then
+local targetButtonFrame, toastFrame -- target button row, nearby toast (both lazy)
+local function TargetButtonSettings()
+	local characterSettings = addon.char
+	if characterSettings.posv ~= 2 then
 		-- v1.0 default sat on top of the target frame portrait (TOPLEFT 430,-40): drop it
-		local p = c.pos
-		if p and p[1] == "TOPLEFT" and p[2] == "TOPLEFT" and p[3] == 430 and p[4] == -40 then c.pos = nil end
-		c.posv = 2
+		local savedPosition = characterSettings.pos
+		if savedPosition and savedPosition[1] == "TOPLEFT" and savedPosition[2] == "TOPLEFT" and savedPosition[3] == 430 and savedPosition[4] == -40 then characterSettings.pos = nil end
+		characterSettings.posv = 2
 	end
-	c.btnOpt = c.btnOpt or { always = false, lock = false }
-	return c, c.btnOpt
+	characterSettings.btnOpt = characterSettings.btnOpt or { always = false, lock = false }
+	return characterSettings, characterSettings.btnOpt
 end
 
 local function SavePos(frame)
-	local p, _, rp, x, y = frame:GetPoint(1)
-	ns.char.pos = { p, rp, x, y }
+	local anchorPoint, _, relativePoint, x, y = frame:GetPoint(1)
+	addon.char.pos = { anchorPoint, relativePoint, x, y }
 end
 
 -- Target identity for the button row. Same-faction players are valid (F/H/- only).
 local function TargetPlayer()
-	local key, full, guid, fac = ns.UnitKey("target")
-	return key, full, guid, fac
+	local key, fullName, guid, faction = addon.UnitKey("target")
+	return key, fullName, guid, faction
 end
 
 
 -- Target control: a row of four 22 px buttons in the original single-button style: F, H, K and "-" (remove).
 -- The current designation is highlighted (colored border + tinted fill). Dragging any button moves the row.
-local SLOTS = { { d = FRIENDLY, t = "F" }, { d = HOSTILE, t = "H" }, { d = KOS, t = "K" }, { t = "-" } }
-local BS, BGAP = 22, 2
+local TARGET_BUTTON_SLOTS = { { d = FRIENDLY, t = "F" }, { d = HOSTILE, t = "H" }, { d = KOS, t = "K" }, { t = "-" } }
+local TARGET_BUTTON_SIZE, TARGET_BUTTON_GAP = 22, 2
 
 local function SubTip(self)
-	local key, full, _, fac = TargetPlayer()
-	local e = key and ns.Entries()[key]
+	local key, fullName, _, faction = TargetPlayer()
+	local entry = key and addon.Entries()[key]
 	GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
-	GameTooltip:SetText(self.slot.d and ns.Color(self.slot.d, ns.DLONG[self.slot.d]) or "Remove from list")
-	if full then
-		GameTooltip:AddLine(full, 1, 1, 1)
-		GameTooltip:AddLine(e and Line(e) or "|cff999999Not on your list|r")
-		local info = e and ns.TraitText(e, true) or ""
+	GameTooltip:SetText(self.slot.d and addon.Color(self.slot.d, addon.DLONG[self.slot.d]) or "Remove from list")
+	if fullName then
+		GameTooltip:AddLine(fullName, 1, 1, 1)
+		GameTooltip:AddLine(entry and Line(entry) or "|cff999999Not on your list|r")
+		local info = entry and addon.TraitText(entry, true) or ""
 		if info ~= "" then GameTooltip:AddLine(info) end
-		if e and ns.IsTargetingMe and ns.IsTargetingMe(key) then GameTooltip:AddLine(YOU_TEXT, YOU_R, YOU_G, YOU_B) end
-		if e and e[ns.NOTE] then AddNoteLines(GameTooltip, e[ns.NOTE]) end
-		if self.slot.d == KOS and not AllowKos(e, fac) then
+		if entry and addon.IsTargetingMe and addon.IsTargetingMe(key) then GameTooltip:AddLine(YOU_TEXT, YOU_R, YOU_G, YOU_B) end
+		if entry and entry[addon.NOTE] then AddNoteLines(GameTooltip, entry[addon.NOTE]) end
+		if self.slot.d == KOS and not AllowKos(entry, faction) then
 			GameTooltip:AddLine("Same-faction players can be Friendly or Hostile, not Kill on Sight", 0.6, 0.6, 0.6)
 		end
-		if not self.slot.d and not e then GameTooltip:AddLine("Not listed - nothing to remove", 0.6, 0.6, 0.6) end
-		if e then GameTooltip:AddLine("Right-click: edit note", 0.6, 0.6, 0.6) end
+		if not self.slot.d and not entry then GameTooltip:AddLine("Not listed - nothing to remove", 0.6, 0.6, 0.6) end
+		if entry then GameTooltip:AddLine("Right-click: edit note", 0.6, 0.6, 0.6) end
 	else
 		GameTooltip:AddLine("No player targeted. Left-click: open list", 0.6, 0.6, 0.6)
 	end
-	if not BC().btnOpt.lock then GameTooltip:AddLine("Drag: move", 0.6, 0.6, 0.6) end
+	if not TargetButtonSettings().btnOpt.lock then GameTooltip:AddLine("Drag: move", 0.6, 0.6, 0.6) end
 	GameTooltip:Show()
 end
 
 local function SubClick(self, button)
-	if btn.moved then btn.moved = nil; return end
+	if targetButtonFrame.moved then targetButtonFrame.moved = nil; return end
 	if button == "RightButton" then
 		-- Note editor only when this target is already on the list; otherwise do nothing.
 		local key = select(1, TargetPlayer())
-		if key and ns.Entries()[key] and ns.NotePopup then ns.NotePopup(key, self) end
+		if key and addon.Entries()[key] and addon.NotePopup then addon.NotePopup(key, self) end
 		return
 	end
-	local key, full = TargetPlayer()
-	if not full then ns.ToggleList(); return end           -- disabled row (no valid target): open the list
+	local key, fullName = TargetPlayer()
+	if not fullName then addon.ToggleList(); return end           -- disabled row (no valid target): open the list
 	if self.slot.d then
-		ns.SetUnit("target", self.slot.d)                    -- faction check + sighting + Recent refresh
+		addon.SetUnit("target", self.slot.d)                    -- faction check + sighting + Recent refresh
 	elseif key then
-		ns.SetUnit("target", nil)
+		addon.SetUnit("target", nil)
 	end
 	if GameTooltip:IsOwned(self) then SubTip(self) end
 end
 
 local function CreateTargetButton()
-	local c = BC()
-	btn = CreateFrame("Frame", "IFFTargetButton", UIParent)
-	btn:SetSize(#SLOTS * BS + (#SLOTS - 1) * BGAP, BS)
-	btn:SetFrameStrata("MEDIUM")
-	btn:SetClampedToScreen(true)
-	btn:SetScale((c.btnOpt.scale or 100) / 100)
-	btn:SetMovable(true)
-	PlaceFrame(btn, c.pos, BTN_DEFAULT)
-	btn.subs = {}
-	for i, slot in ipairs(SLOTS) do
-		local b = CreateFrame("Button", "IFFTargetButton" .. (slot.d and slot.t or "R"), btn, "BackdropTemplate")
-		b.slot = slot
-		b:SetSize(BS, BS)
-		b:SetPoint("LEFT", (i - 1) * (BS + BGAP), 0)
-		b:SetBackdrop(BACKDROP)
-		b:SetBackdropColor(0.05, 0.05, 0.05, 0.85)
-		b:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
-		b.text = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-		b.text:SetPoint("CENTER", 0, 0)
-		b.text:SetText(slot.t)
-		if slot.d then local col = ns.DRGB[slot.d]; b.text:SetTextColor(col[1], col[2], col[3])
-		else b.text:SetTextColor(0.85, 0.85, 0.85) end
-		b:RegisterForDrag("LeftButton")
-		b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-		b:SetScript("OnMouseDown", function() btn.moved = nil end)
-		b:SetScript("OnDragStart", function()
-			if BC().btnOpt.lock then return end
-			btn.moved = true; btn:StartMoving()
+	local buttonSettings = TargetButtonSettings()
+	targetButtonFrame = CreateFrame("Frame", "IFFTargetButton", UIParent)
+	targetButtonFrame:SetSize(#TARGET_BUTTON_SLOTS * TARGET_BUTTON_SIZE + (#TARGET_BUTTON_SLOTS - 1) * TARGET_BUTTON_GAP, TARGET_BUTTON_SIZE)
+	targetButtonFrame:SetFrameStrata("MEDIUM")
+	targetButtonFrame:SetClampedToScreen(true)
+	targetButtonFrame:SetScale((buttonSettings.btnOpt.scale or 100) / 100)
+	targetButtonFrame:SetMovable(true)
+	PlaceFrame(targetButtonFrame, buttonSettings.pos, DEFAULT_TARGET_BUTTON_POSITION)
+	targetButtonFrame.subs = {}
+	for i, slot in ipairs(TARGET_BUTTON_SLOTS) do
+		local button = CreateFrame("Button", "IFFTargetButton" .. (slot.d and slot.t or "R"), targetButtonFrame, "BackdropTemplate")
+		button.slot = slot
+		button:SetSize(TARGET_BUTTON_SIZE, TARGET_BUTTON_SIZE)
+		button:SetPoint("LEFT", (i - 1) * (TARGET_BUTTON_SIZE + TARGET_BUTTON_GAP), 0)
+		button:SetBackdrop(BACKDROP)
+		button:SetBackdropColor(0.05, 0.05, 0.05, 0.85)
+		button:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
+		button.text = button:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+		button.text:SetPoint("CENTER", 0, 0)
+		button.text:SetText(slot.t)
+		if slot.d then local col = addon.DRGB[slot.d]; button.text:SetTextColor(col[1], col[2], col[3])
+		else button.text:SetTextColor(0.85, 0.85, 0.85) end
+		button:RegisterForDrag("LeftButton")
+		button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+		button:SetScript("OnMouseDown", function() targetButtonFrame.moved = nil end)
+		button:SetScript("OnDragStart", function()
+			if TargetButtonSettings().btnOpt.lock then return end
+			targetButtonFrame.moved = true; targetButtonFrame:StartMoving()
 		end)
-		b:SetScript("OnDragStop", function() btn:StopMovingOrSizing(); SavePos(btn) end)
-		b:SetScript("OnClick", SubClick)
-		b:SetScript("OnEnter", SubTip)
-		b:SetScript("OnLeave", GameTooltip_Hide)
-		btn.subs[i] = b
+		button:SetScript("OnDragStop", function() targetButtonFrame:StopMovingOrSizing(); SavePos(targetButtonFrame) end)
+		button:SetScript("OnClick", SubClick)
+		button:SetScript("OnEnter", SubTip)
+		button:SetScript("OnLeave", GameTooltip_Hide)
+		targetButtonFrame.subs[i] = button
 	end
 end
 
-local function Debug(msg) if ns.debug then ns.Print("|cff88ccff[debug]|r " .. msg) end end
+local function Debug(message) if addon.debug then addon.Print("|cff88ccff[debug]|r " .. message) end end
 
-function ns.UpdateButton()
-	local _, bo = BC()
-	if not ns.Opts().btn then
-		if btn then btn:Hide() end
+function addon.UpdateButton()
+	local _, bo = TargetButtonSettings()
+	if not addon.Opts().btn then
+		if targetButtonFrame then targetButtonFrame:Hide() end
 		Debug("target buttons hidden: turned off (/iff button)")
 		return
 	end
-	local key, full, _, fac = TargetPlayer()
-	if not full and not bo.always then
-		if btn then btn:Hide() end
+	local key, fullName, _, faction = TargetPlayer()
+	if not fullName and not bo.always then
+		if targetButtonFrame then targetButtonFrame:Hide() end
 		Debug("target buttons hidden for current target: no usable player")
 		return
 	end
-	if not btn then CreateTargetButton() end
-	local e = key and ns.Entries()[key]
-	local cur = e and e[1]
-	local hideK = full and not AllowKos(e, fac)
+	if not targetButtonFrame then CreateTargetButton() end
+	local entry = key and addon.Entries()[key]
+	local currentDesignation = entry and entry[1]
+	local hideKos = fullName and not AllowKos(entry, faction)
 	local shown = 0
-	for _, b in ipairs(btn.subs) do
-		local d = b.slot.d
-		if d == KOS and hideK then
-			b:Hide()
+	for _, button in ipairs(targetButtonFrame.subs) do
+		local designation = button.slot.d
+		if designation == KOS and hideKos then
+			button:Hide()
 		else
 			shown = shown + 1
-			b:Show()
-			b:ClearAllPoints()
-			b:SetPoint("LEFT", (shown - 1) * (BS + BGAP), 0)
-			if d and d == cur then -- current designation: colored border + tinted fill
-				local col = ns.DRGB[d]
-				b:SetBackdropBorderColor(col[1], col[2], col[3], 1)
-				b:SetBackdropColor(col[1] * 0.35, col[2] * 0.35, col[3] * 0.35, 0.95)
+			button:Show()
+			button:ClearAllPoints()
+			button:SetPoint("LEFT", (shown - 1) * (TARGET_BUTTON_SIZE + TARGET_BUTTON_GAP), 0)
+			if designation and designation == currentDesignation then -- current designation: colored border + tinted fill
+				local col = addon.DRGB[designation]
+				button:SetBackdropBorderColor(col[1], col[2], col[3], 1)
+				button:SetBackdropColor(col[1] * 0.35, col[2] * 0.35, col[3] * 0.35, 0.95)
 			else
-				b:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
-				b:SetBackdropColor(0.05, 0.05, 0.05, 0.85)
+				button:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
+				button:SetBackdropColor(0.05, 0.05, 0.05, 0.85)
 			end
-			if not d then b:SetAlpha(e and 1 or 0.35) end -- "-" dim when there is nothing to remove
+			if not designation then button:SetAlpha(entry and 1 or 0.35) end -- "-" dim when there is nothing to remove
 		end
 	end
-	if shown > 0 then btn:SetSize(shown * BS + (shown - 1) * BGAP, BS) end
-	btn:SetAlpha(full and 1 or 0.45) -- dimmed with "always show" and no player targeted
-	btn:Show()
-	if ns.debug then
-		local l, top = btn:GetLeft(), btn:GetTop()
+	if shown > 0 then targetButtonFrame:SetSize(shown * TARGET_BUTTON_SIZE + (shown - 1) * TARGET_BUTTON_GAP, TARGET_BUTTON_SIZE) end
+	targetButtonFrame:SetAlpha(fullName and 1 or 0.45) -- dimmed with "always show" and no player targeted
+	targetButtonFrame:Show()
+	if addon.debug then
+		local l, top = targetButtonFrame:GetLeft(), targetButtonFrame:GetTop()
 		Debug(("target buttons shown (%s): %s, current=%s at x=%s y=%s, visible=%s, strata=%s"):format(
-			full and "player target" or "always show, disabled", full or "none", cur and LETTER[cur] or "none",
-			type(l) == "number" and floor(l) or "?", type(top) == "number" and floor(top) or "?", tostring(btn:IsVisible()), tostring(btn:GetFrameStrata())))
+			fullName and "player target" or "always show, disabled", fullName or "none", currentDesignation and LETTER[currentDesignation] or "none",
+			type(l) == "number" and floor(l) or "?", type(top) == "number" and floor(top) or "?", tostring(targetButtonFrame:IsVisible()), tostring(targetButtonFrame:GetFrameStrata())))
 	end
 end
 
 -- Sizes: toast (account-wide, opts.toastScale) and target buttons (per character, btnOpt.scale); 50-200 %, 10 % steps.
-function ns.SetScalePct(which, pct)
-	pct = tonumber(pct)
-	if not pct then return end
-	pct = math.max(50, math.min(200, floor(pct / 10 + 0.5) * 10))
+function addon.SetScalePct(which, percent)
+	percent = tonumber(percent)
+	if not percent then return end
+	percent = math.max(50, math.min(200, floor(percent / 10 + 0.5) * 10))
 	if which == "toast" then
-		ns.Opts().toastScale = pct
-		if toast then toast:SetScale(pct / 100) end
-		ns.Print(("Toast size: %d%%"):format(pct))
+		addon.Opts().toastScale = percent
+		if toastFrame then toastFrame:SetScale(percent / 100) end
+		addon.Print(("Toast size: %d%%"):format(percent))
 	else
-		local _, bo = BC()
-		bo.scale = pct
-		if btn then btn:SetScale(pct / 100) end
-		ns.Print(("Target button size: %d%%"):format(pct))
+		local _, bo = TargetButtonSettings()
+		bo.scale = percent
+		if targetButtonFrame then targetButtonFrame:SetScale(percent / 100) end
+		addon.Print(("Target button size: %d%%"):format(percent))
 	end
 end
 
-function ns.ButtonCmd(arg)
-	local c, bo = BC()
-	local o = ns.Opts()
+function addon.ButtonCmd(arg)
+	local buttonSettings, bo = TargetButtonSettings()
+	local options = addon.Opts()
 	if arg == "reset" then
-		c.pos = nil
-		if btn then PlaceFrame(btn, nil, BTN_DEFAULT) end
-		ns.Print("Target buttons moved back to top-center.")
+		buttonSettings.pos = nil
+		if targetButtonFrame then PlaceFrame(targetButtonFrame, nil, DEFAULT_TARGET_BUTTON_POSITION) end
+		addon.Print("Target buttons moved back to top-center.")
 	elseif arg == "always" then
 		bo.always = not bo.always
-		ns.Print("Target buttons always shown: " .. (bo.always and "on" or "off"))
+		addon.Print("Target buttons always shown: " .. (bo.always and "on" or "off"))
 	elseif arg == "lock" then
 		bo.lock = not bo.lock
-		ns.Print("Target buttons position " .. (bo.lock and "locked" or "unlocked"))
+		addon.Print("Target buttons position " .. (bo.lock and "locked" or "unlocked"))
 	else
-		o.btn = not o.btn
-		ns.Print("Target buttons: " .. (o.btn and "on" or "off"))
+		options.btn = not options.btn
+		addon.Print("Target buttons: " .. (options.btn and "on" or "off"))
 	end
-	ns.UpdateButton()
+	addon.UpdateButton()
 end
 
 ---------------------------------------------------------------------------
@@ -298,122 +298,123 @@ local UNIT_MENUS = { "MENU_UNIT_ENEMY_PLAYER", "MENU_UNIT_PLAYER", "MENU_UNIT_PA
 
 local function OnUnitMenu(_, root, contextData)
 	if type(contextData) ~= "table" then return end
-	local unit, full, guid, key, fac = contextData.unit, nil, nil, nil, nil
-	if not (ok(unit) and type(unit) == "string") then unit = nil end
+	local unit, fullName, guid, key, faction = contextData.unit, nil, nil, nil, nil
+	if not (isReadable(unit) and type(unit) == "string") then unit = nil end
 	if unit then
-		key, full, guid, fac = ns.UnitKey(unit)              -- non-players / secret identity -> no entries
+		key, fullName, guid, faction = addon.UnitKey(unit)              -- non-players / secret identity -> no entries
 	else
-		local n, s = contextData.name, contextData.surname   -- chat/roster menus: name only
-		if ok(n) and type(n) == "string" and n ~= "" then
-			full = (ok(s) and type(s) == "string" and s ~= "") and (n .. " " .. s) or n
-			key = ns.Find(full)
+		local firstName, surname = contextData.name, contextData.surname   -- chat/roster menus: name only
+		if isReadable(firstName) and type(firstName) == "string" and firstName ~= "" then
+			fullName = (isReadable(surname) and type(surname) == "string" and surname ~= "") and (firstName .. " " .. surname) or firstName
+			key = addon.Find(fullName)
 		end
 	end
-	if not full then return end
-	local function getD() local e = ns.Entries()[ns.Find(full) or key or ""]; return e and e[1] end
-	local function setD(d)
-		if unit and d then ns.SetUnit(unit, d, full, guid, fac, ns.Find(full) or key) -- records a sighting too
-		else ns.Set(full, guid, d, ns.Find(full) or key, fac) end
+	if not fullName then return end
+	local function getDesignation() local entry = addon.Entries()[addon.Find(fullName) or key or ""]; return entry and entry[1] end
+	local function setDesignation(d)
+		if unit and d then addon.SetUnit(unit, d, fullName, guid, faction, addon.Find(fullName) or key) -- records a sighting too
+		else addon.Set(fullName, guid, d, addon.Find(fullName) or key, faction) end
 	end
 	root:CreateDivider()
 	local sub = root:CreateButton("|cffff5555IFF|r")
-	local e = key and ns.Entries()[key]
-	AddDesignationEntries(sub, getD, setD, AllowKos(e, fac))
+	local entry = key and addon.Entries()[key]
+	AddDesignationEntries(sub, getDesignation, setDesignation, AllowKos(entry, faction))
 end
 
 ---------------------------------------------------------------------------
 -- Toast: one small line, fades out, no OnUpdate
 ---------------------------------------------------------------------------
-function ns.Toast(e)
-	if not toast then
-		toast = CreateFrame("Frame", nil, UIParent)
-		toast:SetSize(400, 20)
-		toast:SetPoint("TOP", UIParent, "TOP", 0, -150) -- just below the target button's default spot
-		toast:SetFrameStrata("HIGH")
-		toast:SetScale((ns.Opts().toastScale or 100) / 100)
-		toast.text = toast:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-		toast.text:SetPoint("CENTER")
-		toast.text:SetShadowOffset(1, -1)
-		toast.anim = toast:CreateAnimationGroup()
-		local a = toast.anim:CreateAnimation("Alpha")
+function addon.Toast(entry)
+	if not toastFrame then
+		toastFrame = CreateFrame("Frame", nil, UIParent)
+		toastFrame:SetSize(400, 20)
+		toastFrame:SetPoint("TOP", UIParent, "TOP", 0, -150) -- just below the target button's default spot
+		toastFrame:SetFrameStrata("HIGH")
+		toastFrame:SetScale((addon.Opts().toastScale or 100) / 100)
+		toastFrame.text = toastFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		toastFrame.text:SetPoint("CENTER")
+		toastFrame.text:SetShadowOffset(1, -1)
+		toastFrame.anim = toastFrame:CreateAnimationGroup()
+		local a = toastFrame.anim:CreateAnimation("Alpha")
 		a:SetFromAlpha(1); a:SetToAlpha(0); a:SetStartDelay(3.5); a:SetDuration(1.5)
-		toast.anim:SetScript("OnFinished", function() toast:Hide() end)
-		toast:EnableMouse(false)
+		toastFrame.anim:SetScript("OnFinished", function() toastFrame:Hide() end)
+		toastFrame:EnableMouse(false)
 	end
-	local kos = e[1] == KOS
-	toast.text:SetFontObject(kos and "GameFontNormal" or "GameFontNormalSmall")
-	local extra = (e[2] > 0 and (not ns.HasCounters or ns.HasCounters(e))) and (" |cffaaaaaa(Deaths %d)|r"):format(e[2]) or ""
-	toast.text:SetText(("%s nearby: %s%s"):format(ns.Color(e[1], ns.DNAME[e[1]]), ns.DisplayName(e), extra))
-	toast.anim:Stop()
-	toast:SetAlpha(1)
-	toast:Show()
-	toast.anim:Play()
+	local kos = entry[1] == KOS
+	toastFrame.text:SetFontObject(kos and "GameFontNormal" or "GameFontNormalSmall")
+	local extra = (entry[2] > 0 and (not addon.HasCounters or addon.HasCounters(entry))) and (" |cffaaaaaa(Deaths %d)|r"):format(entry[2]) or ""
+	toastFrame.text:SetText(("%s nearby: %s%s"):format(addon.Color(entry[1], addon.DNAME[entry[1]]), addon.DisplayName(entry), extra))
+	toastFrame.anim:Stop()
+	toastFrame:SetAlpha(1)
+	toastFrame:Show()
+	toastFrame.anim:Play()
 end
 
 ---------------------------------------------------------------------------
 -- Unit tooltip line
 ---------------------------------------------------------------------------
-local function OnTooltipUnit(tt)
-	if tt ~= GameTooltip or (tt.IsForbidden and tt:IsForbidden()) then return end
-	local okc, _, unit = pcall(tt.GetUnit, tt)
-	if not okc or not ok(unit) or not unit then return end
-	local key = ns.UnitKey(unit)
-	local e = key and ns.Entries()[key]
-	if e then
-		tt:AddLine(Line(e))
-		if ns.IsTargetingMe and ns.IsTargetingMe(key) then tt:AddLine(YOU_TEXT, YOU_R, YOU_G, YOU_B) end
-		if e[ns.NOTE] then AddNoteLines(tt, e[ns.NOTE]) end
+local function OnTooltipUnit(tooltip)
+	if tooltip ~= GameTooltip or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
+	local callSucceeded, _, unit = pcall(tooltip.GetUnit, tooltip)
+	if not callSucceeded or not isReadable(unit) or not unit then return end
+	local key = addon.UnitKey(unit)
+	local entry = key and addon.Entries()[key]
+	if entry then
+		tooltip:AddLine(Line(entry))
+		if addon.IsTargetingMe and addon.IsTargetingMe(key) then tooltip:AddLine(YOU_TEXT, YOU_R, YOU_G, YOU_B) end
+		if entry[addon.NOTE] then AddNoteLines(tooltip, entry[addon.NOTE]) end
 	end
 end
 
 ---------------------------------------------------------------------------
 -- List window (built on first open). Counters are read-only.
 ---------------------------------------------------------------------------
-local list, pool = nil, {}
+local listWindow, listDataPool = nil, {}
 -- Column layout, recomputed from content on each refresh (see Layout). No truncation: the window grows, then horizontal-scrolls if it would exceed the screen.
 local PAD, GAP = 8, 4
-local LIST_BOX_L, LIST_BOX_TOP, LIST_BOX_R, LIST_BOX_B = 12, -88, -30, 40 -- scroll box insets in the list window
-local L = { ver = 0 }
+local LIST_BOX_LEFT, LIST_BOX_TOP, LIST_BOX_RIGHT, LIST_BOX_BOTTOM = 12, -88, -30, 40 -- scroll box insets in the list window
+local listLayout = { ver = 0 }
 local HEAD = { name = "Name", race = "Race", class = "Class", level = "Level", guild = "Guild", status = "Status", kills = "Kills", deaths = "Deaths" }
 
-local function RowRace(e, plain)
+local function RowRace(entry, plain)
 	local text
-	if e[ns.RACE] then text = ns.RaceShort(e[ns.RACE])
-	elseif e[ns.FAC] then text = ""
+	local race = addon.EntryRaceName(entry)
+	if race then text = race
+	elseif entry[addon.FAC] then text = ""
 	else return "|cff888888?|r"
 	end
 	if plain or text == "" then return text end
-	local hex = ns.FactionHex and ns.FactionHex(ns.EntryFaction and ns.EntryFaction(e))
+	local hex = addon.FactionHex and addon.FactionHex(addon.EntryFaction and addon.EntryFaction(entry))
 	if hex then return "|cff" .. hex .. text .. "|r" end
 	return text
 end
-local function RowClass(e)
-	if not e[ns.CLASS] then return "" end
-	local c = ns.ClassName(e[ns.CLASS], e[ns.SEX])
-	local col = RAID_CLASS_COLORS and RAID_CLASS_COLORS[e[ns.CLASS]]
-	return (col and col.colorStr) and ("|c" .. col.colorStr .. c .. "|r") or c
+local function RowClass(entry)
+	if not entry[addon.CLASS] then return "" end
+	local className = addon.ClassName(entry[addon.CLASS], entry[addon.SEX])
+	local classColor = RAID_CLASS_COLORS and RAID_CLASS_COLORS[entry[addon.CLASS]]
+	return (classColor and classColor.colorStr) and ("|c" .. classColor.colorStr .. className .. "|r") or className
 end
 
-local function RowLevel(e)
-	return ns.LevelText and ns.LevelText(e) or ""
+local function RowLevel(entry)
+	return addon.LevelText and addon.LevelText(entry) or ""
 end
-local GICON, GGAP = 12, 2 -- gender icon size and gap from race text, in the Race column
+local GENDER_ICON_SIZE, GENDER_ICON_GAP = 12, 2 -- gender icon size and gap from race text, in the Race column
 -- Center the race text and gender icon together as one unit in the Race column.
 local function PlaceRaceCluster(row)
 	if not row.race then return end
 	row.race:ClearAllPoints()
 	if row.g then row.g:ClearAllPoints() end
 	if row.gt then row.gt:ClearAllPoints() end
-	local colX, colW = L.race or 0, L.raceW or 0
+	local colX, colW = listLayout.race or 0, listLayout.raceW or 0
 	local iconOn = row.g and row.g.IsShown and row.g:IsShown()
 	local gtText = row.gt and row.gt.GetText and row.gt:GetText() or ""
 	local gtOn = gtText ~= ""
-	local iconW = (iconOn or gtOn) and GICON or 0
+	local iconW = (iconOn or gtOn) and GENDER_ICON_SIZE or 0
 	if iconW > 0 then
 		local tw = 0
 		if row.race.GetStringWidth then tw = math.ceil(row.race:GetStringWidth() or 0) end
 		if tw < 1 then tw = 8 end
-		local total = iconW + GGAP + tw
+		local total = iconW + GENDER_ICON_GAP + tw
 		local start = colX + math.max(0, (colW - total) / 2)
 		if iconOn then
 			row.g:SetPoint("LEFT", start, 0)
@@ -422,7 +423,7 @@ local function PlaceRaceCluster(row)
 			row.gt:SetWidth(iconW)
 		end
 		row.race:SetJustifyH("LEFT")
-		row.race:SetPoint("LEFT", start + iconW + GGAP, 0)
+		row.race:SetPoint("LEFT", start + iconW + GENDER_ICON_GAP, 0)
 		row.race:SetWidth(math.max(tw, 4))
 	else
 		row.race:SetJustifyH("CENTER")
@@ -431,73 +432,73 @@ local function PlaceRaceCluster(row)
 	end
 end
 local function PlaceRow(row)
-	row.name:ClearAllPoints(); row.name:SetPoint("LEFT", L.name, 0); row.name:SetWidth(L.nameW)
+	row.name:ClearAllPoints(); row.name:SetPoint("LEFT", listLayout.name, 0); row.name:SetWidth(listLayout.nameW)
 	if row.name.SetJustifyH then row.name:SetJustifyH("LEFT") end
 	row.ty:ClearAllPoints()
-	if (L.youW or 0) > 0 then
-		row.ty:SetPoint("LEFT", L.you, 0); row.ty:SetWidth(L.youW)
+	if (listLayout.youW or 0) > 0 then
+		row.ty:SetPoint("LEFT", listLayout.you, 0); row.ty:SetWidth(listLayout.youW)
 	end
-	row.class:ClearAllPoints(); row.class:SetPoint("LEFT", L.class, 0); row.class:SetWidth(L.classW)
+	row.class:ClearAllPoints(); row.class:SetPoint("LEFT", listLayout.class, 0); row.class:SetWidth(listLayout.classW)
 	if row.class.SetJustifyH then row.class:SetJustifyH("CENTER") end
 	if row.level then
-		row.level:ClearAllPoints(); row.level:SetPoint("LEFT", L.level, 0); row.level:SetWidth(L.levelW or 0)
+		row.level:ClearAllPoints(); row.level:SetPoint("LEFT", listLayout.level, 0); row.level:SetWidth(listLayout.levelW or 0)
 		if row.level.SetJustifyH then row.level:SetJustifyH("CENTER") end
 	end
-	row.guild:ClearAllPoints(); row.guild:SetPoint("LEFT", L.guild, 0); row.guild:SetWidth(L.guildW)
+	row.guild:ClearAllPoints(); row.guild:SetPoint("LEFT", listLayout.guild, 0); row.guild:SetWidth(listLayout.guildW)
 	if row.guild.SetJustifyH then row.guild:SetJustifyH("CENTER") end
-	row.d:ClearAllPoints(); row.d:SetPoint("LEFT", L.status, 0); row.d:SetWidth(L.statusW)
-	row.ik:ClearAllPoints(); row.ik:SetPoint("LEFT", L.kills, 0); row.ik:SetWidth(L.killsW)
-	row.km:ClearAllPoints(); row.km:SetPoint("LEFT", L.deaths, 0); row.km:SetWidth(L.deathsW)
+	row.d:ClearAllPoints(); row.d:SetPoint("LEFT", listLayout.status, 0); row.d:SetWidth(listLayout.statusW)
+	row.ik:ClearAllPoints(); row.ik:SetPoint("LEFT", listLayout.kills, 0); row.ik:SetWidth(listLayout.killsW)
+	row.km:ClearAllPoints(); row.km:SetPoint("LEFT", listLayout.deaths, 0); row.km:SetWidth(listLayout.deathsW)
 	PlaceRaceCluster(row)
-	row.lv = L.ver
+	row.lv = listLayout.ver
 end
 
 local function NameTip(row)
-	local e = ns.Entries()[row.key]
-	local you = ns.IsTargetingMe and ns.IsTargetingMe(row.key)
-	if not e or not (row.name:IsTruncated() or (row.guild and row.guild:IsTruncated()) or e[ns.NOTE] or you) then return end
+	local entry = addon.Entries()[row.key]
+	local you = addon.IsTargetingMe and addon.IsTargetingMe(row.key)
+	if not entry or not (row.name:IsTruncated() or (row.guild and row.guild:IsTruncated()) or entry[addon.NOTE] or you) then return end
 	GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
-	GameTooltip:SetText(e[4])
-	local info = ns.TraitText(e, true)
+	GameTooltip:SetText(entry[4])
+	local info = addon.TraitText(entry, true)
 	if info ~= "" then GameTooltip:AddLine(info) end
-	if e[ns.GUILD] then GameTooltip:AddLine(e[ns.GUILD], 0.65, 0.65, 0.65) end
+	if entry[addon.GUILD] then GameTooltip:AddLine(entry[addon.GUILD], 0.65, 0.65, 0.65) end
 	if you then GameTooltip:AddLine(YOU_TEXT, YOU_R, YOU_G, YOU_B) end
-	if e[ns.NOTE] then AddNoteLines(GameTooltip, e[ns.NOTE]) end
+	if entry[addon.NOTE] then AddNoteLines(GameTooltip, entry[addon.NOTE]) end
 	GameTooltip:Show()
 end
 
 -- Note popup (built on first use): multiline paragraph, max NOTE_MAX chars. Enter is a line break; Save stores the note; Escape cancels; empty clears.
-local notePop
+local notePopup
 local function UpdateNoteCount()
-	if not notePop or not notePop.count or not notePop.eb then return end
-	local n = #(notePop.eb:GetText() or "")
-	notePop.count:SetText(n .. "/" .. ns.NOTE_MAX)
+	if not notePopup or not notePopup.count or not notePopup.eb then return end
+	local characterCount = #(notePopup.eb:GetText() or "")
+	notePopup.count:SetText(characterCount .. "/" .. addon.NOTE_MAX)
 end
 local function SaveNote()
-	if not notePop or not notePop.key then return end
-	ns.SetNote(notePop.key, notePop.eb:GetText())
-	notePop:Hide()
+	if not notePopup or not notePopup.key then return end
+	addon.SetNote(notePopup.key, notePopup.eb:GetText())
+	notePopup:Hide()
 end
 local function NotePopup(key, anchor)
-	local e = ns.Entries()[key]
-	if not e then return end
-	if not notePop then
-		notePop = CreateFrame("Frame", "IFFNotePopup", UIParent, "BackdropTemplate")
-		notePop:SetSize(320, 170)
-		notePop:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 12, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
-		notePop:SetBackdropColor(0, 0, 0, 0.95)
-		notePop:SetFrameStrata("FULLSCREEN_DIALOG"); notePop:SetClampedToScreen(true); notePop:EnableMouse(true)
-		notePop.title = notePop:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-		notePop.title:SetPoint("TOPLEFT", 10, -8)
+	local entry = addon.Entries()[key]
+	if not entry then return end
+	if not notePopup then
+		notePopup = CreateFrame("Frame", "IFFNotePopup", UIParent, "BackdropTemplate")
+		notePopup:SetSize(320, 170)
+		notePopup:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 12, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+		notePopup:SetBackdropColor(0, 0, 0, 0.95)
+		notePopup:SetFrameStrata("FULLSCREEN_DIALOG"); notePopup:SetClampedToScreen(true); notePopup:EnableMouse(true)
+		notePopup.title = notePopup:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		notePopup.title:SetPoint("TOPLEFT", 10, -8)
 		local scroll
-		local ok, frame = pcall(CreateFrame, "ScrollFrame", "IFFNoteScroll", notePop, "InputScrollFrameTemplate")
-		if ok then scroll = frame end
+		local isReadable, frame = pcall(CreateFrame, "ScrollFrame", "IFFNoteScroll", notePopup, "InputScrollFrameTemplate")
+		if isReadable then scroll = frame end
 		if not scroll then
-			scroll = CreateFrame("ScrollFrame", "IFFNoteScroll", notePop)
+			scroll = CreateFrame("ScrollFrame", "IFFNoteScroll", notePopup)
 		end
 		scroll:SetSize(292, 80)
 		scroll:SetPoint("TOPLEFT", 14, -26)
-		scroll.maxLetters = ns.NOTE_MAX
+		scroll.maxLetters = addon.NOTE_MAX
 		scroll.hideCharCount = true
 		if InputScrollFrame_OnLoad then pcall(InputScrollFrame_OnLoad, scroll) end
 		local eb = scroll.EditBox
@@ -511,47 +512,47 @@ local function NotePopup(key, anchor)
 			eb:SetPoint("TOPLEFT", 0, 0)
 		end
 		eb:SetMultiLine(true)
-		eb:SetMaxLetters(ns.NOTE_MAX)
+		eb:SetMaxLetters(addon.NOTE_MAX)
 		eb:SetAutoFocus(false)
 		-- Enter inserts a line break (default multiline behavior); do not save on Enter.
-		eb:SetScript("OnEscapePressed", function() notePop:Hide() end)
+		eb:SetScript("OnEscapePressed", function() notePopup:Hide() end)
 		eb:SetScript("OnTextChanged", function(self)
 			if InputScrollFrame_OnTextChanged then pcall(InputScrollFrame_OnTextChanged, self) end
 			UpdateNoteCount()
 		end)
-		notePop.scroll, notePop.eb = scroll, eb
-		local save = CreateFrame("Button", "IFFNoteSave", notePop, "UIPanelButtonTemplate")
+		notePopup.scroll, notePopup.eb = scroll, eb
+		local save = CreateFrame("Button", "IFFNoteSave", notePopup, "UIPanelButtonTemplate")
 		save:SetSize(60, 20)
 		save:SetPoint("BOTTOMRIGHT", -12, 10)
 		save:SetText("Save")
 		save:SetScript("OnClick", SaveNote)
-		notePop.save = save
-		local hint = notePop:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		notePopup.save = save
+		local hint = notePopup:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 		hint:SetPoint("BOTTOMLEFT", 10, 8); hint:SetText("Enter: new line  ·  Save: save  ·  Esc: cancel  ·  empty clears")
-		notePop.count = notePop:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-		notePop.count:SetPoint("BOTTOMLEFT", 10, 22)
-		notePop:SetScript("OnHide", function(self) if self.eb and self.eb.ClearFocus then self.eb:ClearFocus() end; self.key = nil end)
+		notePopup.count = notePopup:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		notePopup.count:SetPoint("BOTTOMLEFT", 10, 22)
+		notePopup:SetScript("OnHide", function(self) if self.eb and self.eb.ClearFocus then self.eb:ClearFocus() end; self.key = nil end)
 	end
-	notePop.key = key
-	notePop.title:SetText("Note: " .. e[4])
-	notePop:ClearAllPoints()
-	notePop:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -2)
-	notePop.eb:SetText(e[ns.NOTE] or "")
+	notePopup.key = key
+	notePopup.title:SetText("Note: " .. entry[4])
+	notePopup:ClearAllPoints()
+	notePopup:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -2)
+	notePopup.eb:SetText(entry[addon.NOTE] or "")
 	UpdateNoteCount()
-	notePop:Show()
-	notePop.eb:SetFocus()
-	if notePop.eb.HighlightText then notePop.eb:HighlightText() end
+	notePopup:Show()
+	notePopup.eb:SetFocus()
+	if notePopup.eb.HighlightText then notePopup.eb:HighlightText() end
 end
-ns.NotePopup = NotePopup
+addon.NotePopup = NotePopup
 
 local NOTE_TEX = "Interface/FriendsFrame/UI-FriendsFrame-Note" -- Blizzard_FriendsFrame/Camelot/FriendsFrame.xml:863
 local function NoteTip(self)
-	local e = ns.Entries()[self:GetParent().key]
-	if not e then return end
+	local entry = addon.Entries()[self:GetParent().key]
+	if not entry then return end
 	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-	if e[ns.NOTE] then
+	if entry[addon.NOTE] then
 		GameTooltip:SetText("Note", 1, 0.82, 0)
-		AddNoteLines(GameTooltip, e[ns.NOTE], 1, 1, 1, "")
+		AddNoteLines(GameTooltip, entry[addon.NOTE], 1, 1, 1, "")
 		GameTooltip:AddLine("Click to edit", 0.6, 0.6, 0.6)
 	else
 		GameTooltip:SetText("Add note")
@@ -572,27 +573,27 @@ local function InitRow(row, data)
 		row.ty:SetTextColor(YOU_R, YOU_G, YOU_B)
 		row.gt = FS("CENTER")                       -- text fallback for the gender icon (sits in the Race column)
 		row.g = row:CreateTexture(nil, "OVERLAY")   -- gender icon, shown beside race text
-		row.g:SetSize(GICON, GICON)
+		row.g:SetSize(GENDER_ICON_SIZE, GENDER_ICON_SIZE)
 		row.d = CreateFrame("Button", nil, row)
 		row.d:SetHeight(16)
 		row.d:SetNormalFontObject("GameFontNormalSmall")
 		row.d:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 		row.d:SetScript("OnClick", function(self, button)
 			local key = row.key
-			local e = ns.Entries()[key]
-			if not e then return end
+			local entry = addon.Entries()[key]
+			if not entry then return end
 			if button == "RightButton" then
-				DesignationMenu(self, e[4], function() local x = ns.Entries()[key]; return x and x[1] end,
-					function(d) ns.Set(nil, nil, d, key) end, AllowKos(e))
+				DesignationMenu(self, entry[4], function() local x = addon.Entries()[key]; return x and x[1] end,
+					function(d) addon.Set(nil, nil, d, key) end, AllowKos(entry))
 			else
-				ns.Set(nil, nil, NextDesignation(e), key)
+				addon.Set(nil, nil, NextDesignation(entry), key)
 			end
 		end)
 		row.ik, row.km = FS("CENTER"), FS("CENTER") -- Kills, Deaths (read-only)
 		row.x = CreateFrame("Button", nil, row)
 		row.x:SetSize(16, 16); row.x:SetPoint("RIGHT", -6, 0)
 		row.x:SetNormalFontObject("GameFontRedSmall"); row.x:SetText("x")
-		row.x:SetScript("OnClick", function() ns.Set(nil, nil, nil, row.key) end)
+		row.x:SetScript("OnClick", function() addon.Set(nil, nil, nil, row.key) end)
 		row.note = CreateFrame("Button", nil, row)
 		row.note:SetSize(14, 12); row.note:SetPoint("RIGHT", row.x, "LEFT", -3, 0)
 		row.note:SetNormalTexture(NOTE_TEX)
@@ -615,8 +616,8 @@ local function InitRow(row, data)
 	end
 	if data.header then
 		row.isHeader, row.key = true, nil
-		for _, fs in ipairs({ row.name, row.race, row.class, row.level, row.guild, row.ty, row.gt, row.ik, row.km }) do
-			if fs then fs:SetText(""); fs:Hide() end
+		for _, fontString in ipairs({ row.name, row.race, row.class, row.level, row.guild, row.ty, row.gt, row.ik, row.km }) do
+			if fontString then fontString:SetText(""); fontString:Hide() end
 		end
 		if row.g then row.g:Hide() end
 		if row.d then row.d:Hide() end
@@ -635,8 +636,8 @@ local function InitRow(row, data)
 		row.isHeader = false
 		if row.banner then row.banner:Hide() end
 		if row.sect then row.sect:Hide(); row.sect:SetText("") end
-		for _, fs in ipairs({ row.name, row.race, row.class, row.level, row.guild, row.ty, row.gt, row.ik, row.km }) do
-			if fs then fs:Show() end
+		for _, fontString in ipairs({ row.name, row.race, row.class, row.level, row.guild, row.ty, row.gt, row.ik, row.km }) do
+			if fontString then fontString:Show() end
 		end
 		if row.d then row.d:Show() end
 		if row.x then row.x:Show() end
@@ -644,38 +645,38 @@ local function InitRow(row, data)
 		row:SetScript("OnEnter", NameTip)
 		row:SetScript("OnLeave", GameTooltip_Hide)
 	end
-	if row.lv ~= L.ver then PlaceRow(row) end
-	local e = ns.Entries()[data.key]
-	if not e then return end
+	if row.lv ~= listLayout.ver then PlaceRow(row) end
+	local entry = addon.Entries()[data.key]
+	if not entry then return end
 	row.key = data.key
-	row.name:SetText(e[4])
-	ApplyYouMark(row.ty, ns.IsTargetingMe and ns.IsTargetingMe(data.key))
-	row.race:SetText(RowRace(e))
-	row.class:SetText(RowClass(e))
-	if row.level then row.level:SetText(RowLevel(e)) end
-	row.guild:SetText(e[ns.GUILD] or "")
-	if ns.ApplyGenderIcon and ns.ApplyGenderIcon(row.g, e[ns.SEX]) then
+	row.name:SetText(entry[4])
+	ApplyYouMark(row.ty, addon.IsTargetingMe and addon.IsTargetingMe(data.key))
+	row.race:SetText(RowRace(entry))
+	row.class:SetText(RowClass(entry))
+	if row.level then row.level:SetText(RowLevel(entry)) end
+	row.guild:SetText(entry[addon.GUILD] or "")
+	if addon.ApplyGenderIcon and addon.ApplyGenderIcon(row.g, entry[addon.SEX]) then
 		if row.gt then row.gt:SetText("") end
 	else
 		if row.g then row.g:Hide() end
-		local _, _, _, _, hex = ns.GenderInfo and ns.GenderInfo(e[ns.SEX])
-		if row.gt then row.gt:SetText(hex and ("|c" .. hex .. e[ns.SEX] .. "|r") or "") end
+		local _, _, _, _, hex = addon.GenderInfo and addon.GenderInfo(entry[addon.SEX])
+		if row.gt then row.gt:SetText(hex and ("|c" .. hex .. entry[addon.SEX] .. "|r") or "") end
 	end
 	PlaceRaceCluster(row)
-	row.d:SetText(ns.Color(e[1], ns.DNAME[e[1]]))
-	if ns.HasCounters and not ns.HasCounters(e) then
+	row.d:SetText(addon.Color(entry[1], addon.DNAME[entry[1]]))
+	if addon.HasCounters and not addon.HasCounters(entry) then
 		row.ik:SetText("|cff888888-|r"); row.km:SetText("|cff888888-|r")
 	else
-		row.ik:SetText(e[3]); row.km:SetText(e[2])
+		row.ik:SetText(entry[3]); row.km:SetText(entry[2])
 	end
-	row.note:SetAlpha(e[ns.NOTE] and 1 or 0.3) -- bright when a note exists, dim when empty
+	row.note:SetAlpha(entry[addon.NOTE] and 1 or 0.3) -- bright when a note exists, dim when empty
 	row.hl:SetShown(data.i % 2 == 0)
 end
 
 -- Measure content and compute column x/width. Each column is the widest current cell or its header,
 -- plus small padding — no theoretical name/guild floors. Window is at least MIN_W and is clamped to
 -- the screen; horizontal scroll is only used when real content is wider than the screen.
-local MIN_W = 570
+local MIN_LIST_WIDTH = 570
 local CELL_PAD = 6
 local function ScreenMax()
 	local uiW = UIParent and UIParent.GetWidth and UIParent:GetWidth()
@@ -686,7 +687,7 @@ end
 local function PlaceHead(h, x, w)
 	if not h then return end
 	h:ClearAllPoints()
-	h:SetPoint("TOPLEFT", list.cols or list, "TOPLEFT", x, -4)
+	h:SetPoint("TOPLEFT", listWindow.cols or listWindow, "TOPLEFT", x, -4)
 	if h.SetSize then h:SetSize(w, 18) end
 	local label = h.label or h
 	if label.SetJustifyH then label:SetJustifyH("CENTER") end
@@ -697,113 +698,113 @@ local function PlaceHead(h, x, w)
 	end
 end
 local function ApplyHScroll()
-	if not list or not list.cols then return end
-	local innerNeed, clipW = L.innerNeed, L.clipW
-	if not innerNeed or not clipW then return end
-	if innerNeed > clipW + 0.5 then
-		L.hScroll = true
-		local maxOff = innerNeed - clipW
-		list.hOff = math.max(0, math.min(list.hOff or 0, maxOff))
-		list.cols:ClearAllPoints()
-		list.cols:SetWidth(innerNeed)
-		list.cols:SetPoint("TOPLEFT", -list.hOff, 0)
-		list.cols:SetPoint("BOTTOMLEFT", -list.hOff, 0)
-		if list.hBar then
-			list.hBar:Show()
-			local thumb = list.hBar.thumb
+	if not listWindow or not listWindow.cols then return end
+	local contentWidth, viewportWidth = listLayout.innerNeed, listLayout.clipW
+	if not contentWidth or not viewportWidth then return end
+	if contentWidth > viewportWidth + 0.5 then
+		listLayout.hScroll = true
+		local maxOff = contentWidth - viewportWidth
+		listWindow.hOff = math.max(0, math.min(listWindow.hOff or 0, maxOff))
+		listWindow.cols:ClearAllPoints()
+		listWindow.cols:SetWidth(contentWidth)
+		listWindow.cols:SetPoint("TOPLEFT", -listWindow.hOff, 0)
+		listWindow.cols:SetPoint("BOTTOMLEFT", -listWindow.hOff, 0)
+		if listWindow.hBar then
+			listWindow.hBar:Show()
+			local thumb = listWindow.hBar.thumb
 			if thumb then
-				local trackW = list.hBar:GetWidth() or clipW
-				if type(trackW) ~= "number" or trackW <= 0 then trackW = clipW end
-				local thumbW = math.max(16, math.floor(trackW * clipW / innerNeed))
-				local x = math.floor((trackW - thumbW) * list.hOff / maxOff)
+				local trackW = listWindow.hBar:GetWidth() or viewportWidth
+				if type(trackW) ~= "number" or trackW <= 0 then trackW = viewportWidth end
+				local thumbW = math.max(16, math.floor(trackW * viewportWidth / contentWidth))
+				local x = math.floor((trackW - thumbW) * listWindow.hOff / maxOff)
 				thumb:ClearAllPoints()
-				thumb:SetPoint("LEFT", list.hBar, "LEFT", x, 0)
+				thumb:SetPoint("LEFT", listWindow.hBar, "LEFT", x, 0)
 				thumb:SetWidth(thumbW)
 			end
 		end
 	else
-		L.hScroll = false
-		list.hOff = 0
-		list.cols:ClearAllPoints()
-		list.cols:SetWidth(clipW)
-		list.cols:SetPoint("TOPLEFT", 0, 0)
-		list.cols:SetPoint("BOTTOMLEFT", 0, 0)
-		if list.hBar then list.hBar:Hide() end
+		listLayout.hScroll = false
+		listWindow.hOff = 0
+		listWindow.cols:ClearAllPoints()
+		listWindow.cols:SetWidth(viewportWidth)
+		listWindow.cols:SetPoint("TOPLEFT", 0, 0)
+		listWindow.cols:SetPoint("BOTTOMLEFT", 0, 0)
+		if listWindow.hBar then listWindow.hBar:Hide() end
 	end
 end
-function ns.ListMetrics()
-	return L
+function addon.ListMetrics()
+	return listLayout
 end
 local function Layout(keys)
-	local m = list.measure
-	local function W(t) m:SetText(t); return math.ceil(m:GetStringWidth() or 0) end
-	local nameW, raceW, classW, levelW, guildW = W(HEAD.name), W(HEAD.race), W(HEAD.class), W(HEAD.level), W(HEAD.guild)
-	local ents = ns.Entries()
+	local m = listWindow.measure
+	local function MeasureTextWidth(t) m:SetText(t); return math.ceil(m:GetStringWidth() or 0) end
+	local nameWidth, raceWidth, classWidth, levelWidth, guildWidth = MeasureTextWidth(HEAD.name), MeasureTextWidth(HEAD.race), MeasureTextWidth(HEAD.class), MeasureTextWidth(HEAD.level), MeasureTextWidth(HEAD.guild)
+	local entries = addon.Entries()
 	for i = 1, #keys do
-		local rec = keys[i]
-		if rec and rec.key and not rec.header then
-			local e = ents[rec.key]
-			if e then
-				nameW = math.max(nameW, W(e[4]))
-				local rw = W(RowRace(e, true))
-				if e[ns.SEX] then rw = rw + GICON + GGAP end
-				raceW = math.max(raceW, rw)
-				classW = math.max(classW, W(RowClass(e)))
-				local lv = RowLevel(e)
-				if lv ~= "" then levelW = math.max(levelW, W(lv)) end
-				if e[ns.GUILD] then guildW = math.max(guildW, W(e[ns.GUILD])) end
+		local rowData = keys[i]
+		if rowData and rowData.key and not rowData.header then
+			local entry = entries[rowData.key]
+			if entry then
+				nameWidth = math.max(nameWidth, MeasureTextWidth(entry[4]))
+				local raceTextWidth = MeasureTextWidth(RowRace(entry, true))
+				if entry[addon.SEX] then raceTextWidth = raceTextWidth + GENDER_ICON_SIZE + GENDER_ICON_GAP end
+				raceWidth = math.max(raceWidth, raceTextWidth)
+				classWidth = math.max(classWidth, MeasureTextWidth(RowClass(entry)))
+				local levelText = RowLevel(entry)
+				if levelText ~= "" then levelWidth = math.max(levelWidth, MeasureTextWidth(levelText)) end
+				if entry[addon.GUILD] then guildWidth = math.max(guildWidth, MeasureTextWidth(entry[addon.GUILD])) end
 			end
 		end
 	end
-	nameW, raceW, classW, levelW, guildW = nameW + CELL_PAD, raceW + CELL_PAD, classW + CELL_PAD, levelW + CELL_PAD, guildW + CELL_PAD
-	local youW = 0
+	nameWidth, raceWidth, classWidth, levelWidth, guildWidth = nameWidth + CELL_PAD, raceWidth + CELL_PAD, classWidth + CELL_PAD, levelWidth + CELL_PAD, guildWidth + CELL_PAD
+	local targetingYouWidth = 0
 	for i = 1, #keys do
-		local rec = keys[i]
-		if rec and rec.key and not rec.header and ns.IsTargetingMe and ns.IsTargetingMe(rec.key) then
-			youW = math.max(youW, W(YOU_TEXT))
+		local rowData = keys[i]
+		if rowData and rowData.key and not rowData.header and addon.IsTargetingMe and addon.IsTargetingMe(rowData.key) then
+			targetingYouWidth = math.max(targetingYouWidth, MeasureTextWidth(YOU_TEXT))
 		end
 	end
-	if youW > 0 then youW = youW + CELL_PAD end
-	local statusW, killsW, deathsW, xW = 60, math.max(34, W(HEAD.kills) + CELL_PAD), math.max(40, W(HEAD.deaths) + CELL_PAD), 16 + 3 + 14 -- x + note
-	local fixed = 6 + (youW > 0 and (youW + PAD) or 0) + PAD + raceW + PAD + classW + PAD + levelW + PAD + guildW + PAD + statusW + PAD + killsW + deathsW + PAD + xW + 8
-	local frameExtra = LIST_BOX_L - LIST_BOX_R + 2 -- box insets (left, right incl. scrollbar)
-	local needed = fixed + nameW + frameExtra
-	local width = math.max(needed, MIN_W)
+	if targetingYouWidth > 0 then targetingYouWidth = targetingYouWidth + CELL_PAD end
+	local statusWidth, killsWidth, deathsWidth, actionButtonsWidth = 60, math.max(34, MeasureTextWidth(HEAD.kills) + CELL_PAD), math.max(40, MeasureTextWidth(HEAD.deaths) + CELL_PAD), 16 + 3 + 14 -- x + note
+	local fixed = 6 + (targetingYouWidth > 0 and (targetingYouWidth + PAD) or 0) + PAD + raceWidth + PAD + classWidth + PAD + levelWidth + PAD + guildWidth + PAD + statusWidth + PAD + killsWidth + deathsWidth + PAD + actionButtonsWidth + 8
+	local frameInsetsWidth = LIST_BOX_LEFT - LIST_BOX_RIGHT + 2 -- box insets (left, right incl. scrollbar)
+	local needed = fixed + nameWidth + frameInsetsWidth
+	local width = math.max(needed, MIN_LIST_WIDTH)
 	local screenMax = ScreenMax()
 	if screenMax then width = math.min(width, screenMax) end
-	local clipW = width - frameExtra
-	local innerNeed = fixed + nameW
-	if clipW > innerNeed then
-		nameW = nameW + (clipW - innerNeed)
-		innerNeed = clipW
+	local viewportWidth = width - frameInsetsWidth
+	local contentWidth = fixed + nameWidth
+	if viewportWidth > contentWidth then
+		nameWidth = nameWidth + (viewportWidth - contentWidth)
+		contentWidth = viewportWidth
 	end
 	local x = 6
-	local nl = { name = x }
-	x = x + nameW + PAD; nl.you = x
-	x = x + youW + (youW > 0 and PAD or 0); nl.race = x
-	x = x + raceW + PAD; nl.class = x
-	x = x + classW + PAD; nl.level = x
-	x = x + levelW + PAD; nl.guild = x
-	x = x + guildW + PAD; nl.status = x
-	x = x + statusW + PAD; nl.kills = x
-	x = x + killsW; nl.deaths = x
-	nl.nameW, nl.youW, nl.raceW, nl.classW, nl.levelW, nl.guildW, nl.statusW, nl.killsW, nl.deathsW = nameW, youW, raceW, classW, levelW, guildW, statusW, killsW, deathsW
-	nl.gender, nl.genderW = nil, nil -- gender lives in the Race column now
-	nl.contentW, nl.frameW, nl.screenMax, nl.innerNeed, nl.clipW, nl.minW = needed, width, screenMax, innerNeed, clipW, MIN_W
+	local measuredLayout = { name = x }
+	x = x + nameWidth + PAD; measuredLayout.you = x
+	x = x + targetingYouWidth + (targetingYouWidth > 0 and PAD or 0); measuredLayout.race = x
+	x = x + raceWidth + PAD; measuredLayout.class = x
+	x = x + classWidth + PAD; measuredLayout.level = x
+	x = x + levelWidth + PAD; measuredLayout.guild = x
+	x = x + guildWidth + PAD; measuredLayout.status = x
+	x = x + statusWidth + PAD; measuredLayout.kills = x
+	x = x + killsWidth; measuredLayout.deaths = x
+	measuredLayout.nameW, measuredLayout.youW, measuredLayout.raceW, measuredLayout.classW, measuredLayout.levelW, measuredLayout.guildW, measuredLayout.statusW, measuredLayout.killsW, measuredLayout.deathsW = nameWidth, targetingYouWidth, raceWidth, classWidth, levelWidth, guildWidth, statusWidth, killsWidth, deathsWidth
+	measuredLayout.gender, measuredLayout.genderW = nil, nil -- gender lives in the Race column now
+	measuredLayout.contentW, measuredLayout.frameW, measuredLayout.screenMax, measuredLayout.innerNeed, measuredLayout.clipW, measuredLayout.minW = needed, width, screenMax, contentWidth, viewportWidth, MIN_LIST_WIDTH
 	local changed = false
-	for k, v in pairs(nl) do if L[k] ~= v then changed = true; L[k] = v end end
+	for k, v in pairs(measuredLayout) do if listLayout[k] ~= v then changed = true; listLayout[k] = v end end
 	if changed then
-		L.ver = L.ver + 1
-		list:SetWidth(width)
-		local H = list.heads
-		PlaceHead(H.name, L.name, L.nameW)
-		PlaceHead(H.race, L.race, L.raceW)
-		PlaceHead(H.class, L.class, L.classW)
-		PlaceHead(H.level, L.level, L.levelW)
-		PlaceHead(H.guild, L.guild, L.guildW)
-		PlaceHead(H.status, L.status, L.statusW)
-		PlaceHead(H.kills, L.kills, L.killsW)
-		PlaceHead(H.deaths, L.deaths, L.deathsW)
+		listLayout.ver = listLayout.ver + 1
+		listWindow:SetWidth(width)
+		local columnHeaders = listWindow.heads
+		PlaceHead(columnHeaders.name, listLayout.name, listLayout.nameW)
+		PlaceHead(columnHeaders.race, listLayout.race, listLayout.raceW)
+		PlaceHead(columnHeaders.class, listLayout.class, listLayout.classW)
+		PlaceHead(columnHeaders.level, listLayout.level, listLayout.levelW)
+		PlaceHead(columnHeaders.guild, listLayout.guild, listLayout.guildW)
+		PlaceHead(columnHeaders.status, listLayout.status, listLayout.statusW)
+		PlaceHead(columnHeaders.kills, listLayout.kills, listLayout.killsW)
+		PlaceHead(columnHeaders.deaths, listLayout.deaths, listLayout.deathsW)
 	end
 	ApplyHScroll()
 	return changed
@@ -811,11 +812,11 @@ end
 
 
 -- Confirm wiping every stored player. Accept is disabled until the user types NUKE. Escape/Cancel aborts.
-function ns.ShowNukeConfirm()
+function addon.ShowNukeConfirm()
 	local n = 0
-	for _ in pairs(ns.Entries()) do n = n + 1 end
+	for _ in pairs(addon.Entries()) do n = n + 1 end
 	if n == 0 then
-		ns.Print("The list is already empty.")
+		addon.Print("The list is already empty.")
 		return
 	end
 	StaticPopupDialogs = StaticPopupDialogs or {}
@@ -836,33 +837,33 @@ function ns.ShowNukeConfirm()
 					if eb.SetText then eb:SetText("") end
 					if eb.SetFocus then eb:SetFocus() end
 				end
-				local btn = self.button1 or self.Button1
-				if btn and btn.Disable then btn:Disable() end
+				local acceptButton = self.button1 or self.Button1
+				if acceptButton and acceptButton.Disable then acceptButton:Disable() end
 			end,
 			OnAccept = function(self)
 				local eb = self.EditBox or self.editBox
 				local typed = strtrim(string.upper((eb and eb.GetText and eb:GetText()) or ""))
 				if typed ~= "NUKE" then return false end
-				ns.NukeList()
+				addon.NukeList()
 			end,
 			EditBoxOnTextChanged = function(self)
 				local popup = self.GetParent and self:GetParent()
 				if type(popup) ~= "table" then popup = self end
 				local typed = strtrim(string.upper((self.GetText and self:GetText()) or ""))
-				local btn = popup and (popup.button1 or popup.Button1)
-				if type(btn) ~= "table" then btn = nil end
-				if btn then
+				local acceptButton = popup and (popup.button1 or popup.Button1)
+				if type(acceptButton) ~= "table" then acceptButton = nil end
+				if acceptButton then
 					if typed == "NUKE" then
-						if btn.Enable then btn:Enable() end
+						if acceptButton.Enable then acceptButton:Enable() end
 					else
-						if btn.Disable then btn:Disable() end
+						if acceptButton.Disable then acceptButton:Disable() end
 					end
 				end
 			end,
 			EditBoxOnEnterPressed = function(self)
 				local typed = strtrim(string.upper((self.GetText and self:GetText()) or ""))
 				if typed == "NUKE" then
-					ns.NukeList()
+					addon.NukeList()
 					if StaticPopup_Hide then StaticPopup_Hide("IFF_NUKE_LIST") end
 				end
 			end,
@@ -878,28 +879,28 @@ function ns.ShowNukeConfirm()
 end
 
 local function OptionsMenu(owner)
-	local o = ns.Opts()
-	local _, bo = BC()
+	local o = addon.Opts()
+	local _, bo = TargetButtonSettings()
 	MenuUtil.CreateContextMenu(owner, function(_, root)
 		root:CreateTitle("Toast when nearby")
-		for d = 1, 3 do
-			root:CreateCheckbox(ns.Color(d, ns.DNAME[d]), function() return o.toast[d] end, function() o.toast[d] = not o.toast[d] end)
+		for designation = 1, 3 do
+			root:CreateCheckbox(addon.Color(designation, addon.DNAME[designation]), function() return o.toast[designation] end, function() o.toast[designation] = not o.toast[designation] end)
 		end
 		root:CreateDivider()
 		-- KOS nearby alert sound: list of default-UI kits, plus None. Selecting one previews it.
 		do
-			local function SoundKey() return ns.KOSSoundKey and ns.KOSSoundKey() or (o.kosSound or "TELL_MESSAGE") end
-			local function SoundLabel() return ns.KOSSoundLabel and ns.KOSSoundLabel(SoundKey()) or "Whisper" end
+			local function SoundKey() return addon.KOSSoundKey and addon.KOSSoundKey() or (o.kosSound or "TELL_MESSAGE") end
+			local function SoundLabel() return addon.KOSSoundLabel and addon.KOSSoundLabel(SoundKey()) or "Whisper" end
 			local snd = root:CreateButton("KOS alert sound: " .. SoundLabel())
-			for _, rec in ipairs(ns.KOS_SOUNDS or { { key = "None", label = "None" }, { key = "TELL_MESSAGE", label = "Whisper" } }) do
+			for _, rec in ipairs(addon.KOS_SOUNDS or { { key = "None", label = "None" }, { key = "TELL_MESSAGE", label = "Whisper" } }) do
 				snd:CreateRadio(rec.label, function() return SoundKey() == rec.key end, function()
 					o.kosSound = rec.key
 					o.sound = rec.key ~= "None"
-					if rec.key ~= "None" and ns.PlayKOSSound then ns.PlayKOSSound(rec.key, true) end
+					if rec.key ~= "None" and addon.PlayKOSSound then addon.PlayKOSSound(rec.key, true) end
 				end, rec.key)
 			end
 			-- Volume slider 0-100%. A 10% radio list is also offered if a slider can't be embedded.
-			local volBtn = root:CreateButton("KOS alert volume: " .. (ns.KOSSoundVolume and ns.KOSSoundVolume() or o.kosSoundVol or 100) .. "%")
+			local volBtn = root:CreateButton("KOS alert volume: " .. (addon.KOSSoundVolume and addon.KOSSoundVolume() or o.kosSoundVol or 100) .. "%")
 			-- Embedded slider uses the menu compositor's AttachFontString / AttachTemplate only.
 			-- CreateFontString / CreateTexture / etc. are disallowed on menu element frames
 			-- (Blizzard_Menu/Compositor.lua). 10% radios below always work if a slider can't be attached.
@@ -912,7 +913,7 @@ local function OptionsMenu(owner)
 						if label.SetFontObject then label:SetFontObject("GameFontHighlightSmall") end
 						label:SetPoint("TOPLEFT", 8, -2)
 						local function SetLabel(v) label:SetText("Volume: " .. v .. "%") end
-						SetLabel(ns.KOSSoundVolume and ns.KOSSoundVolume() or 100)
+						SetLabel(addon.KOSSoundVolume and addon.KOSSoundVolume() or 100)
 						-- AttachTemplate keeps the slider in the compositor pool; do not CreateFrame onto the menu frame.
 						local slider = frame.AttachTemplate and frame:AttachTemplate("UISliderTemplate")
 						if not slider then return 220, 20 end
@@ -921,12 +922,12 @@ local function OptionsMenu(owner)
 						if slider.SetMinMaxValues then slider:SetMinMaxValues(0, 100) end
 						if slider.SetValueStep then slider:SetValueStep(1) end
 						if slider.SetObeyStepOnDrag then slider:SetObeyStepOnDrag(true) end
-						if slider.SetValue then slider:SetValue(ns.KOSSoundVolume and ns.KOSSoundVolume() or 100) end
+						if slider.SetValue then slider:SetValue(addon.KOSSoundVolume and addon.KOSSoundVolume() or 100) end
 						local function Commit(v, preview)
 							v = math.max(0, math.min(100, math.floor((v or 0) + 0.5)))
 							o.kosSoundVol = v
 							SetLabel(v)
-							if preview and ns.PlayKOSSound then ns.PlayKOSSound(nil, true) end
+							if preview and addon.PlayKOSSound then addon.PlayKOSSound(nil, true) end
 						end
 						slider:SetScript("OnValueChanged", function(self, value)
 							Commit(value, true)
@@ -938,43 +939,43 @@ local function OptionsMenu(owner)
 					end)
 				end
 			end
-			for pct = 0, 100, 10 do
-				volBtn:CreateRadio(pct .. "%", function() return (ns.KOSSoundVolume and ns.KOSSoundVolume() or 0) == pct end, function()
-					o.kosSoundVol = pct
-					if ns.PlayKOSSound then ns.PlayKOSSound(nil, true) end
-				end, pct)
+			for percent = 0, 100, 10 do
+				volBtn:CreateRadio(percent .. "%", function() return (addon.KOSSoundVolume and addon.KOSSoundVolume() or 0) == percent end, function()
+					o.kosSoundVol = percent
+					if addon.PlayKOSSound then addon.PlayKOSSound(nil, true) end
+				end, percent)
 			end
 		end
 		root:CreateCheckbox("Auto-add unlisted enemies I kill or who kill me", function() return o.auto end, function() o.auto = not o.auto end)
 		root:CreateCheckbox("Count kills in instances/BGs", function() return o.inst end, function() o.inst = not o.inst end)
 		root:CreateDivider()
-		root:CreateCheckbox("Show target button", function() return o.btn end, function() ns.ButtonCmd("") end)
-		root:CreateCheckbox("Always show buttons", function() return bo.always end, function() ns.ButtonCmd("always") end)
-		root:CreateCheckbox("Lock button position", function() return bo.lock end, function() ns.ButtonCmd("lock") end)
-		root:CreateButton("Reset button position", function() ns.ButtonCmd("reset") end)
+		root:CreateCheckbox("Show target button", function() return o.btn end, function() addon.ButtonCmd("") end)
+		root:CreateCheckbox("Always show buttons", function() return bo.always end, function() addon.ButtonCmd("always") end)
+		root:CreateCheckbox("Lock button position", function() return bo.lock end, function() addon.ButtonCmd("lock") end)
+		root:CreateButton("Reset button position", function() addon.ButtonCmd("reset") end)
 		root:CreateDivider()
-		root:CreateCheckbox("Recent Players window", ns.RecentShown, function() ns.RecentCmd("") end)
-		root:CreateCheckbox("Recent: include Friendly", function() return o.recentF end, function() o.recentF = not o.recentF; ns.RefreshRecent() end)
+		root:CreateCheckbox("Recent Players window", addon.RecentShown, function() addon.RecentCmd("") end)
+		root:CreateCheckbox("Recent: include Friendly", function() return o.recentF end, function() o.recentF = not o.recentF; addon.RefreshRecent() end)
 		do
-			local function MaxN() return ns.RecentMax and ns.RecentMax() or 25 end
+			local function MaxN() return addon.RecentMax and addon.RecentMax() or 25 end
 			local maxBtn = root:CreateButton("Recent max entries: " .. MaxN())
-			for _, n in ipairs(ns.RECENT_MAX_CHOICES or { 10, 25, 50 }) do
+			for _, n in ipairs(addon.RECENT_MAX_CHOICES or { 10, 25, 50 }) do
 				maxBtn:CreateRadio(tostring(n), function() return MaxN() == n end, function()
 					o.recentMax = n
-					if ns.RefreshRecent then ns.RefreshRecent() end
+					if addon.RefreshRecent then addon.RefreshRecent() end
 				end, n)
 			end
 		end
-		root:CreateCheckbox("Extended scanning (group targets)", function() return o.ext end, function() o.ext = not o.ext; ns.ApplyExt() end)
-		root:CreateCheckbox("Chat message on nearby nameplate", function() return o.chatplates end, function() ns.SlashCmd("chatplates") end)
+		root:CreateCheckbox("Extended scanning (group targets)", function() return o.ext end, function() o.ext = not o.ext; addon.ApplyExt() end)
+		root:CreateCheckbox("Chat message on nearby nameplate", function() return o.chatplates end, function() addon.SlashCmd("chatplates") end)
 		root:CreateCheckbox("Split list by faction", function() return o.splitList end, function()
 			o.splitList = not o.splitList
-			if ns.RefreshList then ns.RefreshList() end
+			if addon.RefreshList then addon.RefreshList() end
 		end)
 		root:CreateDivider()
 		root:CreateCheckbox("Minimap button", function() return o.minimap end, function()
 			o.minimap = not o.minimap
-			ns.UpdateMinimapButton()
+			addon.UpdateMinimapButton()
 		end)
 		root:CreateCheckbox("Lock minimap button", function() return o.minimapLock end, function()
 			o.minimapLock = not o.minimapLock
@@ -983,17 +984,17 @@ local function OptionsMenu(owner)
 		root:CreateTitle("Size")
 		local function SizeMenu(label, get, set)
 			local sub = root:CreateButton(("%s: %d%%"):format(label, get()))
-			for pct = 50, 200, 10 do
-				sub:CreateRadio(pct .. "%", function() return get() == pct end, function() set(pct) end)
+			for percent = 50, 200, 10 do
+				sub:CreateRadio(percent .. "%", function() return get() == percent end, function() set(percent) end)
 			end
 			sub:CreateDivider()
 			sub:CreateButton("Reset to 100%", function() set(100) end)
 		end
-		SizeMenu("Toast size", function() return o.toastScale end, function(p) ns.SetScalePct("toast", p) end)
-		SizeMenu("Target button size", function() return bo.scale or 100 end, function(p) ns.SetScalePct("button", p) end)
+		SizeMenu("Toast size", function() return o.toastScale end, function(p) addon.SetScalePct("toast", p) end)
+		SizeMenu("Target button size", function() return bo.scale or 100 end, function(p) addon.SetScalePct("button", p) end)
 		root:CreateDivider()
 		local dz = root:CreateButton("Danger Zone")
-		dz:CreateButton("Nuke the List...", function() ns.ShowNukeConfirm() end)
+		dz:CreateButton("Nuke the List...", function() addon.ShowNukeConfirm() end)
 		root:CreateDivider()
 		-- Memory footer: refresh only while this menu is open (UpdateAddOnMemoryUsage is costly).
 		do
@@ -1002,7 +1003,7 @@ local function OptionsMenu(owner)
 				if memTicker then memTicker:Cancel(); memTicker = nil end
 			end
 			local function Lines()
-				if ns.MemoryFooterLines then return ns.MemoryFooterLines(true) end
+				if addon.MemoryFooterLines then return addon.MemoryFooterLines(true) end
 				return "List memory: ~?", "Addon memory: ?"
 			end
 			-- Two short lines (not one long "Memory: list · addon" string). AttachFontString
@@ -1010,21 +1011,21 @@ local function OptionsMenu(owner)
 			-- measure each string and return that width so the menu can size to it.
 			local function AttachLine(frame)
 				if not (frame and frame.AttachFontString) then return end
-				local fs = frame:AttachFontString()
-				if fs.SetFontObject then fs:SetFontObject("GameFontDisableSmall") end
-				if fs.SetMaxLines then fs:SetMaxLines(1) end
-				if fs.SetWordWrap then fs:SetWordWrap(false) end
-				if fs.SetJustifyH then fs:SetJustifyH("LEFT") end
-				return fs
+				local fontString = frame:AttachFontString()
+				if fontString.SetFontObject then fontString:SetFontObject("GameFontDisableSmall") end
+				if fontString.SetMaxLines then fontString:SetMaxLines(1) end
+				if fontString.SetWordWrap then fontString:SetWordWrap(false) end
+				if fontString.SetJustifyH then fontString:SetJustifyH("LEFT") end
+				return fontString
 			end
-			local function Measure(fs)
-				if not fs then return 0 end
+			local function Measure(fontString)
+				if not fontString then return 0 end
 				local w
-				if fs.GetUnboundedStringWidth then w = fs:GetUnboundedStringWidth() end
+				if fontString.GetUnboundedStringWidth then w = fontString:GetUnboundedStringWidth() end
 				if type(w) ~= "number" or w <= 0 then
 					-- Don't let the compositor's default 150-px width clip GetStringWidth.
-					if fs.SetWidth then fs:SetWidth(1024) end
-					w = fs.GetStringWidth and fs:GetStringWidth()
+					if fontString.SetWidth then fontString:SetWidth(1024) end
+					w = fontString.GetStringWidth and fontString:GetStringWidth()
 				end
 				if type(w) ~= "number" or w <= 0 then return 0 end
 				return math.ceil(w)
@@ -1083,55 +1084,55 @@ end
 -- Blizzard_UIPanels_Game/Camelot/CharacterFrame.xml:403) for the gold nine-slice border, portrait ring, title bar
 -- and red close button; the column header bar uses the character sheet's section banner atlas "UI-Character-Info-Title".
 local function BuildList()
-	list = CreateFrame("Frame", "IFFList", UIParent, "PortraitFrameBaseTemplate")
-	list:Hide()
-	list:SetSize(570, 380); list:SetPoint("CENTER")
-	list:SetFrameStrata("DIALOG"); list:SetToplevel(true); list:SetClampedToScreen(true)
-	list:EnableMouse(true); list:SetMovable(true); list:RegisterForDrag("LeftButton")
-	list:SetScript("OnDragStart", list.StartMoving); list:SetScript("OnDragStop", list.StopMovingOrSizing)
-	list:SetScript("OnShow", function()
-		if ns.QueueGapFill then ns.QueueGapFill() end -- GUID gap-fill when the list opens
-		ns.RefreshList()
+	listWindow = CreateFrame("Frame", "IFFList", UIParent, "PortraitFrameBaseTemplate")
+	listWindow:Hide()
+	listWindow:SetSize(570, 380); listWindow:SetPoint("CENTER")
+	listWindow:SetFrameStrata("DIALOG"); listWindow:SetToplevel(true); listWindow:SetClampedToScreen(true)
+	listWindow:EnableMouse(true); listWindow:SetMovable(true); listWindow:RegisterForDrag("LeftButton")
+	listWindow:SetScript("OnDragStart", listWindow.StartMoving); listWindow:SetScript("OnDragStop", listWindow.StopMovingOrSizing)
+	listWindow:SetScript("OnShow", function()
+		if addon.QueueGapFill then addon.QueueGapFill() end -- GUID gap-fill when the list opens
+		addon.RefreshList()
 	end)
 	tinsert(UISpecialFrames, "IFFList")
 
-	local bg = list:CreateTexture(nil, "BACKGROUND", nil, -6) -- dark, slightly transparent panel
+	local bg = listWindow:CreateTexture(nil, "BACKGROUND", nil, -6) -- dark, slightly transparent panel
 	bg:SetPoint("TOPLEFT", 2, -2); bg:SetPoint("BOTTOMRIGHT", -2, 2)
 	bg:SetColorTexture(0.02, 0.02, 0.03, 0.78)
 	-- Same icon as the minimap button. SetPortraitToTexture applies the circular portrait mask.
-	if list.GetPortrait and SetPortraitToTexture then
-		SetPortraitToTexture(list:GetPortrait(), IFF_ICON)
-	elseif list.SetPortraitToAsset then
-		list:SetPortraitToAsset(IFF_ICON)
-	elseif list.SetPortraitTextureRaw then
-		list:SetPortraitTextureRaw(IFF_ICON)
+	if listWindow.GetPortrait and SetPortraitToTexture then
+		SetPortraitToTexture(listWindow:GetPortrait(), IFF_ICON)
+	elseif listWindow.SetPortraitToAsset then
+		listWindow:SetPortraitToAsset(IFF_ICON)
+	elseif listWindow.SetPortraitTextureRaw then
+		listWindow:SetPortraitTextureRaw(IFF_ICON)
 	end
-	if list.SetTitle then list:SetTitle("IFF") end
-	CreateFrame("Button", nil, list, "UIPanelCloseButtonDefaultAnchors")
+	if listWindow.SetTitle then listWindow:SetTitle("IFF") end
+	CreateFrame("Button", nil, listWindow, "UIPanelCloseButtonDefaultAnchors")
 
-	list.count = list:CreateFontString(nil, "OVERLAY", "GameFontNormal") -- gold subtitle, right of the portrait
-	list.count:SetPoint("TOPLEFT", 66, -32)
-	local sub = list:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-	sub:SetPoint("TOPLEFT", list.count, "BOTTOMLEFT", 0, -2); sub:SetText("Identification Friend or Foe")
+	listWindow.count = listWindow:CreateFontString(nil, "OVERLAY", "GameFontNormal") -- gold subtitle, right of the portrait
+	listWindow.count:SetPoint("TOPLEFT", 66, -32)
+	local sub = listWindow:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	sub:SetPoint("TOPLEFT", listWindow.count, "BOTTOMLEFT", 0, -2); sub:SetText("Identification Friend or Foe")
 
-	local banner = list:CreateTexture(nil, "ARTWORK")
+	local banner = listWindow:CreateTexture(nil, "ARTWORK")
 	banner:SetAtlas("UI-Character-Info-Title")
-	banner:SetPoint("TOPLEFT", LIST_BOX_L - 2, LIST_BOX_TOP + 24); banner:SetPoint("TOPRIGHT", LIST_BOX_R + 10, LIST_BOX_TOP + 24)
+	banner:SetPoint("TOPLEFT", LIST_BOX_LEFT - 2, LIST_BOX_TOP + 24); banner:SetPoint("TOPRIGHT", LIST_BOX_RIGHT + 10, LIST_BOX_TOP + 24)
 	banner:SetHeight(22)
 
 	-- Clip holds the header+row column strip; if the strip is wider than the screen, it horizontal-scrolls.
-	local clip = CreateFrame("Frame", "IFFListClip", list)
-	clip:SetPoint("TOPLEFT", LIST_BOX_L, LIST_BOX_TOP + 24)
-	clip:SetPoint("BOTTOMRIGHT", LIST_BOX_R, LIST_BOX_B)
+	local clip = CreateFrame("Frame", "IFFListClip", listWindow)
+	clip:SetPoint("TOPLEFT", LIST_BOX_LEFT, LIST_BOX_TOP + 24)
+	clip:SetPoint("BOTTOMRIGHT", LIST_BOX_RIGHT, LIST_BOX_BOTTOM)
 	pcall(function() clip:SetClipsChildren(true) end)
-	list.clip = clip
+	listWindow.clip = clip
 	local cols = CreateFrame("Frame", "IFFListCols", clip)
 	cols:SetPoint("TOPLEFT", 0, 0)
 	cols:SetPoint("BOTTOMLEFT", 0, 0)
-	list.cols = cols
-	list.hOff = 0
+	listWindow.cols = cols
+	listWindow.hOff = 0
 
-	list.heads = {}
+	listWindow.heads = {}
 	for k, label in pairs(HEAD) do
 		local b = CreateFrame("Button", "IFFListHead" .. k, cols)
 		b:SetHeight(18)
@@ -1140,7 +1141,7 @@ local function BuildList()
 		b.label:SetText(label)
 		b.label:SetJustifyH("CENTER")
 		b.label:SetPoint("CENTER")
-		b:SetScript("OnClick", function() ns.CycleListSort(k) end)
+		b:SetScript("OnClick", function() addon.CycleListSort(k) end)
 		b:RegisterForClicks("LeftButtonUp")
 		b:SetScript("OnEnter", function(self)
 			GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -1149,27 +1150,27 @@ local function BuildList()
 			GameTooltip:Show()
 		end)
 		b:SetScript("OnLeave", GameTooltip_Hide)
-		list.heads[k] = b
+		listWindow.heads[k] = b
 	end
-	list.measure = cols:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall") -- hidden; measures column text
-	list.measure:Hide()
+	listWindow.measure = cols:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall") -- hidden; measures column text
+	listWindow.measure:Hide()
 
 	local box = CreateFrame("Frame", nil, cols, "WowScrollBoxList")
 	box:SetPoint("TOPLEFT", 0, -22)
 	box:SetPoint("BOTTOMRIGHT", 0, 0)
-	local bar = CreateFrame("EventFrame", nil, list, "MinimalScrollBar")
+	local bar = CreateFrame("EventFrame", nil, listWindow, "MinimalScrollBar")
 	bar:SetPoint("TOPLEFT", clip, "TOPRIGHT", 8, -22)
 	bar:SetPoint("BOTTOMLEFT", clip, "BOTTOMRIGHT", 8, 0)
 	local view = CreateScrollBoxListLinearView()
 	view:SetElementExtent(20)
 	view:SetElementInitializer("Button", InitRow)
 	ScrollUtil.InitScrollBoxListWithScrollBar(box, bar, view)
-	list.box = box
+	listWindow.box = box
 
-	local hBar = CreateFrame("Frame", "IFFListHBar", list)
+	local hBar = CreateFrame("Frame", "IFFListHBar", listWindow)
 	hBar:SetHeight(8)
-	hBar:SetPoint("BOTTOMLEFT", list, "BOTTOMLEFT", LIST_BOX_L, 32)
-	hBar:SetPoint("BOTTOMRIGHT", list, "BOTTOMRIGHT", LIST_BOX_R, 32)
+	hBar:SetPoint("BOTTOMLEFT", listWindow, "BOTTOMLEFT", LIST_BOX_LEFT, 32)
+	hBar:SetPoint("BOTTOMRIGHT", listWindow, "BOTTOMRIGHT", LIST_BOX_RIGHT, 32)
 	hBar:EnableMouse(true)
 	hBar:EnableMouseWheel(true)
 	local hTrack = hBar:CreateTexture(nil, "BACKGROUND")
@@ -1178,197 +1179,197 @@ local function BuildList()
 	hThumb:SetColorTexture(1, 1, 1, 0.4); hThumb:SetHeight(8)
 	hBar.thumb = hThumb
 	hBar:SetScript("OnMouseWheel", function(_, delta)
-		if not L.hScroll then return end
-		list.hOff = (list.hOff or 0) - delta * 40
+		if not listLayout.hScroll then return end
+		listWindow.hOff = (listWindow.hOff or 0) - delta * 40
 		ApplyHScroll()
 	end)
 	hBar:Hide()
-	list.hBar = hBar
+	listWindow.hBar = hBar
 	if clip.EnableMouseWheel then
 		clip:EnableMouseWheel(true)
 		clip:SetScript("OnMouseWheel", function(_, delta)
-			if L.hScroll and IsShiftKeyDown and IsShiftKeyDown() then
-				list.hOff = (list.hOff or 0) - delta * 40
+			if listLayout.hScroll and IsShiftKeyDown and IsShiftKeyDown() then
+				listWindow.hOff = (listWindow.hOff or 0) - delta * 40
 				ApplyHScroll()
 			end
 		end)
 	end
 
-	local add = CreateFrame("EditBox", nil, list, "InputBoxTemplate")
+	local add = CreateFrame("EditBox", nil, listWindow, "InputBoxTemplate")
 	add:SetSize(170, 18); add:SetPoint("BOTTOMLEFT", 16, 10); add:SetAutoFocus(false)
 	local hint = add:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 	hint:SetPoint("LEFT", 2, 0); hint:SetText("Name Surname")
 	add:SetScript("OnTextChanged", function(self) hint:SetShown(self:GetText() == "") end)
 	local function DoAdd()
-		ns.AddByName(add:GetText(), HOSTILE)
+		addon.AddByName(add:GetText(), HOSTILE)
 		add:SetText(""); add:ClearFocus()
 	end
 	add:SetScript("OnEnterPressed", DoAdd)
 	add:SetScript("OnEscapePressed", add.ClearFocus)
-	local addBtn = CreateFrame("Button", nil, list, "UIPanelButtonTemplate")
+	local addBtn = CreateFrame("Button", nil, listWindow, "UIPanelButtonTemplate")
 	addBtn:SetSize(50, 20); addBtn:SetPoint("LEFT", add, "RIGHT", 6, 0); addBtn:SetText("Add")
 	addBtn:SetScript("OnClick", DoAdd)
-	local opt = CreateFrame("Button", nil, list, "UIPanelButtonTemplate")
+	local opt = CreateFrame("Button", nil, listWindow, "UIPanelButtonTemplate")
 	opt:SetSize(70, 20); opt:SetPoint("BOTTOMRIGHT", -12, 9); opt:SetText("Options")
 	opt:SetScript("OnClick", OptionsMenu)
-	ns.OptionsMenu = OptionsMenu
+	addon.OptionsMenu = OptionsMenu
 end
 
 -- Session-only column sort: nil = default (status KOS>Hostile>Friendly, then name).
 -- 1st click ascending, 2nd descending, 3rd back to default. Secondary key is always name (then key).
-local sortCol, sortDir = nil, 0 -- dir 1 = asc, -1 = desc
-local listOut, secOpp, secSame, secUnk, hdrPool = {}, {}, {}, {}, {}
-local function Decorate(r)
-	local e = ns.Entries()[r.key]
-	r._n = e[4]:lower()
-	r._race = (e[ns.RACE] and ns.RaceShort(e[ns.RACE]) or ""):lower()
-	r._class = (e[ns.CLASS] and (ns.ClassName(e[ns.CLASS], e[ns.SEX]) or e[ns.CLASS]) or ""):lower()
-	r._guild = (e[ns.GUILD] or ""):lower()
+local sortColumn, sortDirection = nil, 0 -- dir 1 = asc, -1 = desc
+local displayList, opposingSection, sameFactionSection, unknownFactionSection, sectionHeaderPool = {}, {}, {}, {}, {}
+local function Decorate(rowData)
+	local entry = addon.Entries()[rowData.key]
+	rowData._n = entry[4]:lower()
+	rowData._race = (addon.EntryRaceName(entry) or ""):lower()
+	rowData._class = (entry[addon.CLASS] and (addon.ClassName(entry[addon.CLASS], entry[addon.SEX]) or entry[addon.CLASS]) or ""):lower()
+	rowData._guild = (entry[addon.GUILD] or ""):lower()
 	do
-		local lv = e[ns.LEVEL]
-		if lv == nil then r._level = 10000
-		elseif type(lv) == "number" and lv < 0 then r._level = 9999
-		else r._level = lv end
+		local lv = entry[addon.LEVEL]
+		if lv == nil then rowData._level = 10000
+		elseif type(lv) == "number" and lv < 0 then rowData._level = 9999
+		else rowData._level = lv end
 	end
-	r._d, r._kills, r._deaths = e[1], e[3], e[2]
-	r._dash = ns.HasCounters and not ns.HasCounters(e) or false
+	rowData._d, rowData._kills, rowData._deaths = entry[1], entry[3], entry[2]
+	rowData._dash = addon.HasCounters and not addon.HasCounters(entry) or false
 end
 local function SortRows(a, b)
-	if not sortCol then
+	if not sortColumn then
 		if a._d ~= b._d then return a._d > b._d end
 		if a._n ~= b._n then return a._n < b._n end
 		return a.key < b.key
 	end
 	-- Same-faction Kills/Deaths are dashes: they always sort after numeric values.
-	if (sortCol == "kills" or sortCol == "deaths") and a._dash ~= b._dash then
+	if (sortColumn == "kills" or sortColumn == "deaths") and a._dash ~= b._dash then
 		return not a._dash
 	end
 	local va, vb
-	if sortCol == "name" then va, vb = a._n, b._n
-	elseif sortCol == "race" then va, vb = a._race, b._race
-	elseif sortCol == "class" then va, vb = a._class, b._class
-	elseif sortCol == "level" then va, vb = a._level, b._level
-	elseif sortCol == "guild" then va, vb = a._guild, b._guild
-	elseif sortCol == "status" then va, vb = a._d, b._d
-	elseif sortCol == "kills" then va, vb = a._kills, b._kills
-	elseif sortCol == "deaths" then va, vb = a._deaths, b._deaths
+	if sortColumn == "name" then va, vb = a._n, b._n
+	elseif sortColumn == "race" then va, vb = a._race, b._race
+	elseif sortColumn == "class" then va, vb = a._class, b._class
+	elseif sortColumn == "level" then va, vb = a._level, b._level
+	elseif sortColumn == "guild" then va, vb = a._guild, b._guild
+	elseif sortColumn == "status" then va, vb = a._d, b._d
+	elseif sortColumn == "kills" then va, vb = a._kills, b._kills
+	elseif sortColumn == "deaths" then va, vb = a._deaths, b._deaths
 	else va, vb = a._n, b._n end
 	if va == vb then
 		if a._n ~= b._n then return a._n < b._n end
 		return a.key < b.key
 	end
-	if sortDir < 0 then return va > vb end
+	if sortDirection < 0 then return va > vb end
 	return va < vb
 end
 local function UpdateSortArrows()
-	if not list or not list.heads then return end
-	for k, b in pairs(list.heads) do
+	if not listWindow or not listWindow.heads then return end
+	for k, b in pairs(listWindow.heads) do
 		local label = b.base or (HEAD[k] or k)
-		if sortCol == k then
-			label = label .. (sortDir < 0 and " v" or " ^")
+		if sortColumn == k then
+			label = label .. (sortDirection < 0 and " v" or " ^")
 		end
 		if b.label then b.label:SetText(label) else b:SetText(label) end
 	end
 end
-function ns.CycleListSort(col)
-	if sortCol ~= col then
-		sortCol, sortDir = col, 1
-	elseif sortDir == 1 then
-		sortDir = -1
+function addon.CycleListSort(col)
+	if sortColumn ~= col then
+		sortColumn, sortDirection = col, 1
+	elseif sortDirection == 1 then
+		sortDirection = -1
 	else
-		sortCol, sortDir = nil, 0
+		sortColumn, sortDirection = nil, 0
 	end
-	if list and list:IsShown() then ns.RefreshList() end
+	if listWindow and listWindow:IsShown() then addon.RefreshList() end
 end
-function ns.ListSortState()
-	return sortCol, sortDir
+function addon.ListSortState()
+	return sortColumn, sortDirection
 end
 local function TakePool(n, key)
-	local r = pool[n] or {}
-	pool[n] = r
-	r.header, r.title, r.fac, r.count = nil, nil, nil, nil
-	r.key = key
-	return r
+	local rowData = listDataPool[n] or {}
+	listDataPool[n] = rowData
+	rowData.header, rowData.title, rowData.fac, rowData.count = nil, nil, nil, nil
+	rowData.key = key
+	return rowData
 end
-local function TakeHeader(hn, title, fac, count)
-	local r = hdrPool[hn] or {}
-	hdrPool[hn] = r
-	r.header, r.title, r.fac, r.count, r.key = true, title, fac, count, nil
-	return r
+local function TakeHeader(hn, title, faction, count)
+	local rowData = sectionHeaderPool[hn] or {}
+	sectionHeaderPool[hn] = rowData
+	rowData.header, rowData.title, rowData.fac, rowData.count, rowData.key = true, title, faction, count, nil
+	return rowData
 end
-local function SectionTitle(fac, count)
-	if not fac then
+local function SectionTitle(faction, count)
+	if not faction then
 		return "|cff888888Unknown|r  (" .. count .. ")"
 	end
-	local colored = ns.FactionColored and ns.FactionColored(fac) or fac
+	local colored = addon.FactionColored and addon.FactionColored(faction) or faction
 	return colored .. "  (" .. count .. ")"
 end
 local function SortGroup(t)
 	for i = 1, #t do Decorate(t[i]) end
 	if #t > 1 then table.sort(t, SortRows) end
 end
-local function AppendSection(out, group, fac)
+local function AppendSection(out, group, faction)
 	if #group == 0 then return end
 	-- If a group has mixed faction tags, still one banner: use fac if provided, else the shared tag.
-	if not fac then
+	if not faction then
 		local seenFac
 		for i = 1, #group do
-			local e = ns.Entries()[group[i].key]
-			local f = e and ns.EntryFaction and ns.EntryFaction(e)
+			local entry = addon.Entries()[group[i].key]
+			local f = entry and addon.EntryFaction and addon.EntryFaction(entry)
 			if f then
 				if seenFac and f ~= seenFac then seenFac = false; break end
 				seenFac = f
 			end
 		end
-		fac = seenFac ~= false and seenFac or nil
+		faction = seenFac ~= false and seenFac or nil
 	end
-	out[#out + 1] = TakeHeader(#out + 1, SectionTitle(fac, #group), fac, #group)
+	out[#out + 1] = TakeHeader(#out + 1, SectionTitle(faction, #group), faction, #group)
 	for i = 1, #group do out[#out + 1] = group[i] end
 end
 
-function ns.RefreshList()
-	if not list or not list:IsShown() then return end
-	local ents = ns.Entries()
-	wipe(listOut); wipe(secOpp); wipe(secSame); wipe(secUnk)
-	local n, pn = 0, 0
-	local split = ns.Opts() and ns.Opts().splitList
+function addon.RefreshList()
+	if not listWindow or not listWindow:IsShown() then return end
+	local ents = addon.Entries()
+	wipe(displayList); wipe(opposingSection); wipe(sameFactionSection); wipe(unknownFactionSection)
+	local visibleRows, usedDataRows = 0, 0
+	local split = addon.Opts() and addon.Opts().splitList
 	for key in pairs(ents) do
-		pn = pn + 1
-		local r = TakePool(pn, key)
+		usedDataRows = usedDataRows + 1
+		local rowData = TakePool(usedDataRows, key)
 		if split then
-			local fac = ns.EntryFaction and ns.EntryFaction(ents[key])
-			if not fac then
-				secUnk[#secUnk + 1] = r
-			elseif ns.SameFaction(fac) then
-				secSame[#secSame + 1] = r
+			local faction = addon.EntryFaction and addon.EntryFaction(ents[key])
+			if not faction then
+				unknownFactionSection[#unknownFactionSection + 1] = rowData
+			elseif addon.SameFaction(faction) then
+				sameFactionSection[#sameFactionSection + 1] = rowData
 			else
-				secOpp[#secOpp + 1] = r
+				opposingSection[#opposingSection + 1] = rowData
 			end
 		else
-			listOut[#listOut + 1] = r
+			displayList[#displayList + 1] = rowData
 		end
 	end
 	if split then
-		SortGroup(secOpp); SortGroup(secSame); SortGroup(secUnk)
+		SortGroup(opposingSection); SortGroup(sameFactionSection); SortGroup(unknownFactionSection)
 		-- Opposing first, then same, then unknown. Banner uses the actual faction name.
-		local oppFac = secOpp[1] and ns.EntryFaction and ns.EntryFaction(ents[secOpp[1].key])
-		local sameFac = secSame[1] and ns.EntryFaction and ns.EntryFaction(ents[secSame[1].key])
-		AppendSection(listOut, secOpp, oppFac)
-		AppendSection(listOut, secSame, sameFac)
-		AppendSection(listOut, secUnk, nil)
+		local oppFac = opposingSection[1] and addon.EntryFaction and addon.EntryFaction(ents[opposingSection[1].key])
+		local sameFac = sameFactionSection[1] and addon.EntryFaction and addon.EntryFaction(ents[sameFactionSection[1].key])
+		AppendSection(displayList, opposingSection, oppFac)
+		AppendSection(displayList, sameFactionSection, sameFac)
+		AppendSection(displayList, unknownFactionSection, nil)
 	else
-		SortGroup(listOut)
+		SortGroup(displayList)
 	end
-	for i = 1, #listOut do listOut[i].i = i end
-	list.count:SetText(pn == 1 and "1 player" or (pn .. " players"))
+	for i = 1, #displayList do displayList[i].i = i end
+	listWindow.count:SetText(usedDataRows == 1 and "1 player" or (usedDataRows .. " players"))
 	UpdateSortArrows()
-	Layout(listOut)
-	list.box:SetDataProvider(CreateDataProvider(listOut), ScrollBoxConstants.RetainScrollPosition)
+	Layout(displayList)
+	listWindow.box:SetDataProvider(CreateDataProvider(displayList), ScrollBoxConstants.RetainScrollPosition)
 end
 
-function ns.ToggleList()
-	if not list then BuildList() end
-	list:SetShown(not list:IsShown())
+function addon.ToggleList()
+	if not listWindow then BuildList() end
+	listWindow:SetShown(not listWindow:IsShown())
 end
 
 
@@ -1376,43 +1377,43 @@ end
 -- Minimap button (self-contained; no LibDBIcon). Same icon as the list portrait.
 -- Sits on the minimap rim; drag moves it around the circumference. Angle is saved in IFFDB.o.
 ---------------------------------------------------------------------------
-local mm
+local minimapButton
 local function MinimapParent()
 	return (_G and _G.Minimap) or Minimap
 end
-function ns.UpdateMinimapButtonPos()
-	if not mm then return end
+function addon.UpdateMinimapButtonPos()
+	if not minimapButton then return end
 	local parent = MinimapParent()
 	if not parent then return end
-	if mm.SetParent and mm.GetParent and mm:GetParent() ~= parent then mm:SetParent(parent) end
-	local o = ns.Opts()
+	if minimapButton.SetParent and minimapButton.GetParent and minimapButton:GetParent() ~= parent then minimapButton:SetParent(parent) end
+	local o = addon.Opts()
 	local angle = math.rad((o and o.minimapAngle) or 225)
-	local w = parent.GetWidth and parent:GetWidth()
-	local h = parent.GetHeight and parent:GetHeight()
-	if type(w) ~= "number" or w <= 0 then w = 140 end
-	if type(h) ~= "number" or h <= 0 then h = 140 end
-	local r = (math.min(w, h) / 2) + 5
-	mm:ClearAllPoints()
-	mm:SetPoint("CENTER", parent, "CENTER", math.cos(angle) * r, math.sin(angle) * r)
+	local parentWidth = parent.GetWidth and parent:GetWidth()
+	local parentHeight = parent.GetHeight and parent:GetHeight()
+	if type(parentWidth) ~= "number" or parentWidth <= 0 then parentWidth = 140 end
+	if type(parentHeight) ~= "number" or parentHeight <= 0 then parentHeight = 140 end
+	local radius = (math.min(parentWidth, parentHeight) / 2) + 5
+	minimapButton:ClearAllPoints()
+	minimapButton:SetPoint("CENTER", parent, "CENTER", math.cos(angle) * radius, math.sin(angle) * radius)
 end
 local function BuildMinimapButton()
-	if mm then return end
+	if minimapButton then return end
 	local parent = MinimapParent() or UIParent
-	mm = CreateFrame("Button", "IFFMinimapButton", parent)
-	mm:SetSize(32, 32)
-	mm:SetFrameStrata("MEDIUM")
+	minimapButton = CreateFrame("Button", "IFFMinimapButton", parent)
+	minimapButton:SetSize(32, 32)
+	minimapButton:SetFrameStrata("MEDIUM")
 	if parent.GetFrameLevel then
-		mm:SetFrameLevel((parent:GetFrameLevel() or 0) + 8)
+		minimapButton:SetFrameLevel((parent:GetFrameLevel() or 0) + 8)
 	end
-	mm:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-	mm:RegisterForDrag("LeftButton")
-	mm:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight", "ADD")
-	local bg = mm:CreateTexture(nil, "BACKGROUND")
+	minimapButton:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	minimapButton:RegisterForDrag("LeftButton")
+	minimapButton:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight", "ADD")
+	local bg = minimapButton:CreateTexture(nil, "BACKGROUND")
 	bg:SetSize(25, 25)
 	bg:SetPoint("TOPLEFT", 3, -4)
 	bg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
-	mm.bg = bg
-	local icon = mm:CreateTexture(nil, "ARTWORK")
+	minimapButton.bg = bg
+	local icon = minimapButton:CreateTexture(nil, "ARTWORK")
 	icon:SetSize(20, 20)
 	icon:SetPoint("TOPLEFT", 7, -6)
 	if SetPortraitToTexture then
@@ -1421,34 +1422,34 @@ local function BuildMinimapButton()
 		icon:SetTexture(IFF_ICON)
 		if icon.SetTexCoord then icon:SetTexCoord(0.075, 0.925, 0.075, 0.925) end
 	end
-	mm.icon = icon
-	local border = mm:CreateTexture(nil, "OVERLAY")
+	minimapButton.icon = icon
+	local border = minimapButton:CreateTexture(nil, "OVERLAY")
 	border:SetSize(54, 54)
 	border:SetPoint("TOPLEFT")
 	border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
-	mm.border = border
-	mm:SetScript("OnEnter", function(self)
+	minimapButton.border = border
+	minimapButton:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 		GameTooltip:SetText("Identification Friend or Foe")
 		GameTooltip:AddLine("Left-click: open list", 1, 1, 1)
 		GameTooltip:AddLine("Right-click: options", 1, 1, 1)
-		local o = ns.Opts()
+		local o = addon.Opts()
 		if o and not o.minimapLock then
 			GameTooltip:AddLine("Drag: move around the minimap", 0.6, 0.6, 0.6)
 		end
 		GameTooltip:Show()
 	end)
-	mm:SetScript("OnLeave", GameTooltip_Hide)
-	mm:SetScript("OnClick", function(self, button)
+	minimapButton:SetScript("OnLeave", GameTooltip_Hide)
+	minimapButton:SetScript("OnClick", function(self, button)
 		if self.moved then self.moved = nil; return end
 		if button == "RightButton" then
 			OptionsMenu(self)
 		else
-			ns.ToggleList()
+			addon.ToggleList()
 		end
 	end)
-	mm:SetScript("OnDragStart", function(self)
-		local o = ns.Opts()
+	minimapButton:SetScript("OnDragStart", function(self)
+		local o = addon.Opts()
 		if o and o.minimapLock then return end
 		self.moved = nil
 		self:SetScript("OnUpdate", function(self)
@@ -1461,192 +1462,192 @@ local function BuildMinimapButton()
 			if type(cx) ~= "number" or type(scale) ~= "number" or scale == 0 then return end
 			cx, cy = cx / scale, cy / scale
 			local angle = math.deg(math.atan2(cy - my, cx - mx))
-			ns.Opts().minimapAngle = angle
+			addon.Opts().minimapAngle = angle
 			self.moved = true
-			ns.UpdateMinimapButtonPos()
+			addon.UpdateMinimapButtonPos()
 		end)
 	end)
-	mm:SetScript("OnDragStop", function(self)
+	minimapButton:SetScript("OnDragStop", function(self)
 		self:SetScript("OnUpdate", nil)
 	end)
-	ns.UpdateMinimapButtonPos()
+	addon.UpdateMinimapButtonPos()
 end
-function ns.UpdateMinimapButton()
-	local o = ns.Opts()
+function addon.UpdateMinimapButton()
+	local o = addon.Opts()
 	if not o or o.minimap == false then
-		if mm then mm:Hide() end
+		if minimapButton then minimapButton:Hide() end
 		return
 	end
-	if not mm then BuildMinimapButton() end
-	ns.UpdateMinimapButtonPos()
-	mm:Show()
+	if not minimapButton then BuildMinimapButton() end
+	addon.UpdateMinimapButtonPos()
+	minimapButton:Show()
 end
-function ns.MinimapButton()
-	return mm
+function addon.MinimapButton()
+	return minimapButton
 end
 
-function ns.InitUI()
+function addon.InitUI()
 	if TooltipDataProcessor and Enum.TooltipDataType then
 		TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, OnTooltipUnit)
 	end
 	if Menu and Menu.ModifyMenu then
 		for _, tag in ipairs(UNIT_MENUS) do Menu.ModifyMenu(tag, OnUnitMenu) end
 	end
-	ns.UpdateButton()
-	ns.UpdateMinimapButton()
-	if ns.char.recent and ns.char.recent.shown then ns.ShowRecent(true) end
+	addon.UpdateButton()
+	addon.UpdateMinimapButton()
+	if addon.char.recent and addon.char.recent.shown then addon.ShowRecent(true) end
 end
 
 ---------------------------------------------------------------------------
 -- Recent Players window (lazy; 30s ticker only while shown)
 ---------------------------------------------------------------------------
-local recent, ticker
-local rtmp = {}
-local ROW_H, TOP_PAD = 14, 20
-local MAX_ROWS = floor((520 - TOP_PAD - 4) / ROW_H) -- rows for the largest allowed height (resize bound 520)
+local recentWindow, recentRefreshTicker
+local recentEntries = {}
+local RECENT_ROW_HEIGHT, RECENT_TOP_PADDING = 14, 20
+local MAX_RECENT_ROWS = floor((520 - RECENT_TOP_PADDING - 4) / RECENT_ROW_HEIGHT) -- rows for the largest allowed height (resize bound 520)
 
 -- Rows are SecureActionButtonTemplate buttons (Blizzard_FrameXML/SecureTemplates.xml:4) so a left-click can run
 -- "/targetexact Name Surname" (a secure slash command, Blizzard_ChatFrameBase/Shared/SlashCommands.lua:489).
 -- Secure attributes, Show/Hide, mouse and layout of these rows (and of the window that holds them) can't be changed
 -- in combat, so all such changes are done out of combat; in combat, changes are queued for PLAYER_REGEN_ENABLED.
-local pending = {}            -- deferred work: show = true/false, lock = true, refresh = true
-local regen
+local deferredRecentChanges = {}            -- deferred work: show = true/false, lock = true, refresh = true
+local combatEndFrame
 local function InCombat() return InCombatLockdown() end
 
-local function RC()
-	local c = ns.char.recent
-	if not c then c = { shown = false, lock = false, click = false }; ns.char.recent = c end
-	return c
+local function RecentSettings()
+	local recentSettings = addon.char.recent
+	if not recentSettings then recentSettings = { shown = false, lock = false, click = false }; addon.char.recent = recentSettings end
+	return recentSettings
 end
 
 local function Defer(what, value)
-	pending[what] = value == nil and true or value
-	if not regen then
-		regen = CreateFrame("Frame")
-		regen:SetScript("OnEvent", function(self)
+	deferredRecentChanges[what] = value == nil and true or value
+	if not combatEndFrame then
+		combatEndFrame = CreateFrame("Frame")
+		combatEndFrame:SetScript("OnEvent", function(self)
 			self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-			local p = pending; pending = {}
-			if p.show ~= nil then ns.ShowRecent(p.show) end
-			if p.lock and recent and ns.ApplyRecentLock then ns.ApplyRecentLock() end
-			ns.RefreshRecent()
+			local queuedChanges = deferredRecentChanges; deferredRecentChanges = {}
+			if queuedChanges.show ~= nil then addon.ShowRecent(queuedChanges.show) end
+			if queuedChanges.lock and recentWindow and addon.ApplyRecentLock then addon.ApplyRecentLock() end
+			addon.RefreshRecent()
 		end)
 	end
-	regen:RegisterEvent("PLAYER_REGEN_ENABLED")
+	combatEndFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 end
 
-local function Ago(t)
-	local d = time() - t
-	if d < 60 then return "now" elseif d < 3600 then return floor(d / 60) .. "m"
-	elseif d < 86400 then return floor(d / 3600) .. "h" end
-	return floor(d / 86400) .. "d"
+local function Ago(timestamp)
+	local elapsedSeconds = time() - timestamp
+	if elapsedSeconds < 60 then return "now" elseif elapsedSeconds < 3600 then return floor(elapsedSeconds / 60) .. "m"
+	elseif elapsedSeconds < 86400 then return floor(elapsedSeconds / 3600) .. "h" end
+	return floor(elapsedSeconds / 86400) .. "d"
 end
 
 local function SaveRecent()
-	local c = RC()
-	local p, _, rp, x, y = recent:GetPoint(1)
-	c.p, c.rp, c.x, c.y = p, rp, x, y
-	c.w, c.h = recent:GetSize()
+	local recentSettings = RecentSettings()
+	local anchorPoint, _, relativePoint, x, y = recentWindow:GetPoint(1)
+	recentSettings.p, recentSettings.rp, recentSettings.x, recentSettings.y = anchorPoint, relativePoint, x, y
+	recentSettings.w, recentSettings.h = recentWindow:GetSize()
 end
 
 local function ApplyLock()
 	if InCombat() then Defer("lock"); return end
-	local c = RC()
-	local through = c.lock and c.click
-	recent.grip:SetShown(not c.lock)
-	recent:SetBackdropBorderColor(1, 1, 1, c.lock and 0 or 0.25)
-	recent:EnableMouse(not through)
-	recent:EnableMouseWheel(not through) -- click-through: no wheel capture either (camera zoom keeps working)
-	if recent.head then recent.head:EnableMouse(not through) end -- click-through: header click disabled too
-	for i = 1, #recent.rows do recent.rows[i]:EnableMouse(not through) end -- click-through: rows can't target
+	local recentSettings = RecentSettings()
+	local through = recentSettings.lock and recentSettings.click
+	recentWindow.grip:SetShown(not recentSettings.lock)
+	recentWindow:SetBackdropBorderColor(1, 1, 1, recentSettings.lock and 0 or 0.25)
+	recentWindow:EnableMouse(not through)
+	recentWindow:EnableMouseWheel(not through) -- click-through: no wheel capture either (camera zoom keeps working)
+	if recentWindow.head then recentWindow.head:EnableMouse(not through) end -- click-through: header click disabled too
+	for i = 1, #recentWindow.rows do recentWindow.rows[i]:EnableMouse(not through) end -- click-through: rows can't target
 end
-ns.ApplyRecentLock = ApplyLock
+addon.ApplyRecentLock = ApplyLock
 
 local function RecentMenu(owner)
-	local c, o = RC(), ns.Opts()
+	local recentSettings, options = RecentSettings(), addon.Opts()
 	MenuUtil.CreateContextMenu(owner, function(_, root)
 		root:CreateTitle("Recent Players")
-		root:CreateCheckbox("Lock", function() return c.lock end, function() c.lock = not c.lock; ApplyLock() end)
-		root:CreateCheckbox("Click-through when locked", function() return c.click end, function() c.click = not c.click; ApplyLock() end)
-		root:CreateCheckbox("Include Friendly", function() return o.recentF end, function() o.recentF = not o.recentF; ns.RefreshRecent() end)
+		root:CreateCheckbox("Lock", function() return recentSettings.lock end, function() recentSettings.lock = not recentSettings.lock; ApplyLock() end)
+		root:CreateCheckbox("Click-through when locked", function() return recentSettings.click end, function() recentSettings.click = not recentSettings.click; ApplyLock() end)
+		root:CreateCheckbox("Include Friendly", function() return options.recentF end, function() options.recentF = not options.recentF; addon.RefreshRecent() end)
 		do
-			local function MaxN() return ns.RecentMax and ns.RecentMax() or 25 end
+			local function MaxN() return addon.RecentMax and addon.RecentMax() or 25 end
 			local maxBtn = root:CreateButton("Recent max entries: " .. MaxN())
-			for _, n in ipairs(ns.RECENT_MAX_CHOICES or { 10, 25, 50 }) do
+			for _, n in ipairs(addon.RECENT_MAX_CHOICES or { 10, 25, 50 }) do
 				maxBtn:CreateRadio(tostring(n), function() return MaxN() == n end, function()
-					o.recentMax = n
-					if ns.RefreshRecent then ns.RefreshRecent() end
+					options.recentMax = n
+					if addon.RefreshRecent then addon.RefreshRecent() end
 				end, n)
 			end
 		end
-		root:CreateButton("Hide", function() ns.ShowRecent(false) end)
+		root:CreateButton("Hide", function() addon.ShowRecent(false) end)
 	end)
 end
 
 local function SetStale(stale)
-	if recent.stale == stale then return end
-	recent.stale = stale
+	if recentWindow.stale == stale then return end
+	recentWindow.stale = stale
 	local a = stale and 0.4 or 1
-	for i = 1, #recent.rows do
-		local r = recent.rows[i]
-		r.n:SetAlpha(a); r.t:SetAlpha(a)
-		if r.z then r.z:SetAlpha(a) end
-		if r.ci then r.ci:SetAlpha(a) end
+	for i = 1, #recentWindow.rows do
+		local row = recentWindow.rows[i]
+		row.n:SetAlpha(a); row.t:SetAlpha(a)
+		if row.z then row.z:SetAlpha(a) end
+		if row.ci then row.ci:SetAlpha(a) end
 
-		if r.lvl then r.lvl:SetAlpha(a) end
+		if row.lvl then row.lvl:SetAlpha(a) end
 	end
-	recent.title:SetText(stale and "Recent |cffff5555(in combat - updates after)|r" or "Recent")
+	recentWindow.title:SetText(stale and "Recent |cffff5555(in combat - updates after)|r" or "Recent")
 end
 
 local function RowTooltip(self)
 	if not self.e then return end
 	GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-	GameTooltip:SetText(ns.Color(self.e[1], self.full))
-	local info = ns.TraitText(self.e, true)
+	GameTooltip:SetText(addon.Color(self.e[1], self.full))
+	local info = addon.TraitText(self.e, true)
 	GameTooltip:AddLine(Line(self.e))
 	if info ~= "" then GameTooltip:AddLine(info) end
-	if ns.IsTargetingMe and self.e and ns.IsTargetingMe(ns.Key(self.full)) then GameTooltip:AddLine(YOU_TEXT, YOU_R, YOU_G, YOU_B) end
-	if self.e[ns.NOTE] then AddNoteLines(GameTooltip, self.e[ns.NOTE]) end
+	if addon.IsTargetingMe and self.e and addon.IsTargetingMe(addon.Key(self.full)) then GameTooltip:AddLine(YOU_TEXT, YOU_R, YOU_G, YOU_B) end
+	if self.e[addon.NOTE] then AddNoteLines(GameTooltip, self.e[addon.NOTE]) end
 	GameTooltip:AddLine("Click to target", 1, 1, 1)
-	if recent.stale then GameTooltip:AddLine("List changed in combat - rows update after combat", 1, 0.4, 0.4) end
+	if recentWindow.stale then GameTooltip:AddLine("List changed in combat - rows update after combat", 1, 0.4, 0.4) end
 	GameTooltip:AddLine("Right-click: window menu", 0.6, 0.6, 0.6)
 	GameTooltip:Show()
 end
 
 -- Built only out of combat (never creates secure frames in combat).
 local function CreateRows()
-	for i = 1, MAX_ROWS do
-		local r = CreateFrame("Button", "IFFRecentRow" .. i, recent, "SecureActionButtonTemplate")
-		r:SetHeight(ROW_H)
-		r:SetPoint("TOPLEFT", 2, -TOP_PAD - (i - 1) * ROW_H)
-		r:SetPoint("TOPRIGHT", -5, -TOP_PAD - (i - 1) * ROW_H) -- room for the slim scroll indicator
+	for i = 1, MAX_RECENT_ROWS do
+		local row = CreateFrame("Button", "IFFRecentRow" .. i, recentWindow, "SecureActionButtonTemplate")
+		row:SetHeight(RECENT_ROW_HEIGHT)
+		row:SetPoint("TOPLEFT", 2, -RECENT_TOP_PADDING - (i - 1) * RECENT_ROW_HEIGHT)
+		row:SetPoint("TOPRIGHT", -5, -RECENT_TOP_PADDING - (i - 1) * RECENT_ROW_HEIGHT) -- room for the slim scroll indicator
 		-- Left button only ("type1"); right-click has no secure action and opens the window menu instead.
-		r:SetAttribute("type1", "macro")
+		row:SetAttribute("type1", "macro")
 		-- Pin to key-up: otherwise SecureActionButton_ShouldUseOnKeyDown falls back to the ActionButtonUseKeyDown CVar
 		-- (SecureTemplates.lua:792-800) and an Up-only registration would never fire when that CVar is on.
-		r:SetAttribute("useOnKeyDown", false)
-		r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-		r:SetHighlightTexture("Interface\\Buttons\\WHITE8x8")
-		local hl = r:GetHighlightTexture(); if hl then hl:SetVertexColor(1, 1, 1, 0.08) end
+		row:SetAttribute("useOnKeyDown", false)
+		row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+		row:SetHighlightTexture("Interface\\Buttons\\WHITE8x8")
+		local hl = row:GetHighlightTexture(); if hl then hl:SetVertexColor(1, 1, 1, 0.08) end
 		-- 12 px class icon, left of the name (row is 14 px). Hidden when class is unknown.
-		r.ci = r:CreateTexture(nil, "OVERLAY")
-		r.ci:SetSize(12, 12)
-		r.ci:SetPoint("LEFT", 2, 0)
-		r.ci:Hide()
+		row.ci = row:CreateTexture(nil, "OVERLAY")
+		row.ci:SetSize(12, 12)
+		row.ci:SetPoint("LEFT", 2, 0)
+		row.ci:Hide()
 		-- Small level to the right of the class icon, before the name. Low-profile grey.
-		r.lvl = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-		r.lvl:SetJustifyH("CENTER")
-		r.n = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		r.n:SetPoint("LEFT", 16, 0)
-		r.n:SetJustifyH("LEFT"); r.n:SetWordWrap(false)
-		r.z = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall") -- zone, or "< Targeting You >" in red
-		r.z:SetJustifyH("LEFT"); r.z:SetWordWrap(false)
-		r.t = r:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-		r.t:SetJustifyH("RIGHT"); r.t:SetWordWrap(false)
-		r:HookScript("OnClick", function(self, button) if button == "RightButton" then RecentMenu(self) end end)
-		r:HookScript("OnEnter", RowTooltip)
-		r:HookScript("OnLeave", GameTooltip_Hide)
-		r:Hide()
-		recent.rows[i] = r
+		row.lvl = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		row.lvl:SetJustifyH("CENTER")
+		row.n = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		row.n:SetPoint("LEFT", 16, 0)
+		row.n:SetJustifyH("LEFT"); row.n:SetWordWrap(false)
+		row.z = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall") -- zone, or "< Targeting You >" in red
+		row.z:SetJustifyH("LEFT"); row.z:SetWordWrap(false)
+		row.t = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+		row.t:SetJustifyH("RIGHT"); row.t:SetWordWrap(false)
+		row:HookScript("OnClick", function(self, button) if button == "RightButton" then RecentMenu(self) end end)
+		row:HookScript("OnEnter", RowTooltip)
+		row:HookScript("OnLeave", GameTooltip_Hide)
+		row:Hide()
+		recentWindow.rows[i] = row
 	end
 end
 
@@ -1655,182 +1656,182 @@ end
 -- Zone column width is the max of the widest zone and of that phrase, when anyone is targeting you.
 -- Recent name suffix: " (A)" / " (H)" with white parentheses and faction-colored letter.
 -- Same Alliance blue / Horde red as the list Race column. Omitted when faction is unknown.
-function ns.RecentFactionTag(e)
-	local fac = ns.EntryFaction and ns.EntryFaction(e)
-	if fac ~= "Alliance" and fac ~= "Horde" then return "" end
-	local letter = (fac == "Alliance") and "A" or "H"
-	local hex = ns.FactionHex and ns.FactionHex(fac)
+function addon.RecentFactionTag(entry)
+	local faction = addon.EntryFaction and addon.EntryFaction(entry)
+	if faction ~= "Alliance" and faction ~= "Horde" then return "" end
+	local letter = (faction == "Alliance") and "A" or "H"
+	local hex = addon.FactionHex and addon.FactionHex(faction)
 	if not hex then return " (" .. letter .. ")" end
 	return " |cffffffff(|r|cff" .. hex .. letter .. "|r|cffffffff)|r"
 end
-local RL = { nameW = 40, zoneW = 40, timeW = 24, zoneX = 16, gap = 6, need = 200 }
-function ns.RecentMetrics()
-	return RL
+local recentLayout = { nameW = 40, zoneW = 40, timeW = 24, zoneX = 16, gap = 6, need = 200 }
+function addon.RecentMetrics()
+	return recentLayout
 end
-function ns.RecentDisplayCount()
-	return rtmp and #rtmp or 0
+function addon.RecentDisplayCount()
+	return recentEntries and #recentEntries or 0
 end
 local function RecentMeasure()
-	if not recent.measure then
-		recent.measure = recent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-		recent.measure:Hide()
+	if not recentWindow.measure then
+		recentWindow.measure = recentWindow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+		recentWindow.measure:Hide()
 	end
-	local function W(s)
-		recent.measure:SetText(s or "")
-		return math.ceil(recent.measure:GetStringWidth() or 0)
+	local function MeasureTextWidth(s)
+		recentWindow.measure:SetText(s or "")
+		return math.ceil(recentWindow.measure:GetStringWidth() or 0)
 	end
-	local nameW, zoneW, levelW, anyLevel = 0, 0, 0, false
-	local timeW = math.max(W("59m"), W("23h"), W("99d"), W("now"))
+	local nameWidth, zoneWidth, levelWidth, anyLevel = 0, 0, 0, false
+	local timeWidth = math.max(MeasureTextWidth("59m"), MeasureTextWidth("23h"), MeasureTextWidth("99d"), MeasureTextWidth("now"))
 	local anyYou = false
-	for i = 1, #rtmp do
-		local e = rtmp[i]
-		local full = ns.DisplayName(e)
+	for i = 1, #recentEntries do
+		local entry = recentEntries[i]
+		local fullName = addon.DisplayName(entry)
 		-- Include the faction tag in the name column so the grid stays aligned.
-		nameW = math.max(nameW, W(full .. ((ns.RecentFactionTag and ns.RecentFactionTag(e)) or "")))
-		if e[ns.ZONE] and e[ns.ZONE] ~= "" then zoneW = math.max(zoneW, W(e[ns.ZONE])) end
-		timeW = math.max(timeW, W(Ago(e[ns.SEEN])))
-		local lv = ns.LevelText and ns.LevelText(e) or ""
-		if lv ~= "" then anyLevel = true; levelW = math.max(levelW, W(lv)) end
-		if ns.IsTargetingMe and ns.IsTargetingMe(ns.Key(full)) then anyYou = true end
+		nameWidth = math.max(nameWidth, MeasureTextWidth(fullName .. ((addon.RecentFactionTag and addon.RecentFactionTag(entry)) or "")))
+		if entry[addon.ZONE] and entry[addon.ZONE] ~= "" then zoneWidth = math.max(zoneWidth, MeasureTextWidth(entry[addon.ZONE])) end
+		timeWidth = math.max(timeWidth, MeasureTextWidth(Ago(entry[addon.SEEN])))
+		local levelText = addon.LevelText and addon.LevelText(entry) or ""
+		if levelText ~= "" then anyLevel = true; levelWidth = math.max(levelWidth, MeasureTextWidth(levelText)) end
+		if addon.IsTargetingMe and addon.IsTargetingMe(addon.Key(fullName)) then anyYou = true end
 	end
-	if anyYou then zoneW = math.max(zoneW, W(YOU_TEXT)) end
-	if anyLevel then levelW = math.max(levelW, W("??")) end
-	nameW = math.max(nameW, 20)
-	zoneW = math.max(zoneW, 20)
-	timeW = math.max(timeW, 16)
+	if anyYou then zoneWidth = math.max(zoneWidth, MeasureTextWidth(YOU_TEXT)) end
+	if anyLevel then levelWidth = math.max(levelWidth, MeasureTextWidth("??")) end
+	nameWidth = math.max(nameWidth, 20)
+	zoneWidth = math.max(zoneWidth, 20)
+	timeWidth = math.max(timeWidth, 16)
 	local GAP = 6
 	local nameX = 16
-	if levelW > 0 then
-		nameX = 2 + 12 + 2 + levelW + 3 -- icon + pad + level + small gap
+	if levelWidth > 0 then
+		nameX = 2 + 12 + 2 + levelWidth + 3 -- icon + pad + level + small gap
 	end
-	RL.nameW, RL.zoneW, RL.timeW, RL.gap, RL.levelW, RL.nameX = nameW, zoneW, timeW, GAP, levelW, nameX
-	RL.levelX = (levelW > 0) and (2 + 12 + 2) or 0
-	RL.zoneX = nameX + nameW + GAP
+	recentLayout.nameW, recentLayout.zoneW, recentLayout.timeW, recentLayout.gap, recentLayout.levelW, recentLayout.nameX = nameWidth, zoneWidth, timeWidth, GAP, levelWidth, nameX
+	recentLayout.levelX = (levelWidth > 0) and (2 + 12 + 2) or 0
+	recentLayout.zoneX = nameX + nameWidth + GAP
 	-- icon slot (LEFT 2, 12 px) [+ level] + name + gap + zone + gap + time + right pad (scroll)
-	RL.need = nameX + nameW + GAP + zoneW + GAP + timeW + 8
-	return RL
+	recentLayout.need = nameX + nameWidth + GAP + zoneWidth + GAP + timeWidth + 8
+	return recentLayout
 end
-local function LayoutRecentRow(r)
-	if r.lvl then
-		if (RL.levelW or 0) > 0 then
-			r.lvl:ClearAllPoints()
-			r.lvl:SetPoint("LEFT", RL.levelX, 0)
-			r.lvl:SetWidth(RL.levelW)
-			r.lvl:SetJustifyH("CENTER")
-			r.lvl:Show()
+local function LayoutRecentRow(row)
+	if row.lvl then
+		if (recentLayout.levelW or 0) > 0 then
+			row.lvl:ClearAllPoints()
+			row.lvl:SetPoint("LEFT", recentLayout.levelX, 0)
+			row.lvl:SetWidth(recentLayout.levelW)
+			row.lvl:SetJustifyH("CENTER")
+			row.lvl:Show()
 		else
-			r.lvl:SetText("")
-			r.lvl:Hide()
+			row.lvl:SetText("")
+			row.lvl:Hide()
 		end
 	end
-	r.n:ClearAllPoints()
-	r.n:SetPoint("LEFT", RL.nameX or 16, 0)
-	r.n:SetWidth(RL.nameW)
-	r.n:SetJustifyH("LEFT")
-	if r.z then
-		r.z:ClearAllPoints()
-		r.z:SetPoint("LEFT", RL.zoneX, 0)
-		r.z:SetWidth(RL.zoneW)
-		r.z:SetJustifyH("LEFT")
+	row.n:ClearAllPoints()
+	row.n:SetPoint("LEFT", recentLayout.nameX or 16, 0)
+	row.n:SetWidth(recentLayout.nameW)
+	row.n:SetJustifyH("LEFT")
+	if row.z then
+		row.z:ClearAllPoints()
+		row.z:SetPoint("LEFT", recentLayout.zoneX, 0)
+		row.z:SetWidth(recentLayout.zoneW)
+		row.z:SetJustifyH("LEFT")
 	end
-	r.t:ClearAllPoints()
-	r.t:SetPoint("RIGHT", -4, 0)
-	r.t:SetWidth(RL.timeW)
-	r.t:SetJustifyH("RIGHT")
+	row.t:ClearAllPoints()
+	row.t:SetPoint("RIGHT", -4, 0)
+	row.t:SetWidth(recentLayout.timeW)
+	row.t:SetJustifyH("RIGHT")
 end
-local function ApplyRecentYou(r, on)
-	if not r.z then return end
+local function ApplyRecentYou(row, on)
+	if not row.z then return end
 	if on then
-		r.z:SetText(YOU_TEXT)
-		r.z:SetTextColor(YOU_R, YOU_G, YOU_B)
+		row.z:SetText(YOU_TEXT)
+		row.z:SetTextColor(YOU_R, YOU_G, YOU_B)
 	else
-		r.z:SetText((r.e and r.e[ns.ZONE]) or "")
-		r.z:SetTextColor(0.5, 0.5, 0.5)
+		row.z:SetText((row.e and row.e[addon.ZONE]) or "")
+		row.z:SetTextColor(0.5, 0.5, 0.5)
 	end
 end
-local function SortSeen(a, b) return a[ns.SEEN] > b[ns.SEEN] end
+local function SortSeen(a, b) return a[addon.SEEN] > b[addon.SEEN] end
 
-function ns.RefreshRecent()
-	if not recent or not recent:IsShown() then return end
-	local inclF = ns.Opts().recentF
-	wipe(rtmp)
-	for _, e in pairs(ns.Entries()) do
-		if e[ns.SEEN] and (e[1] ~= FRIENDLY or inclF) then rtmp[#rtmp + 1] = e end
+function addon.RefreshRecent()
+	if not recentWindow or not recentWindow:IsShown() then return end
+	local includeFriendly = addon.Opts().recentF
+	wipe(recentEntries)
+	for _, entry in pairs(addon.Entries()) do
+		if entry[addon.SEEN] and (entry[1] ~= FRIENDLY or includeFriendly) then recentEntries[#recentEntries + 1] = entry end
 	end
-	table.sort(rtmp, SortSeen)
-	local maxN = ns.RecentMax and ns.RecentMax() or 25
-	if #rtmp > maxN then
-		for i = #rtmp, maxN + 1, -1 do rtmp[i] = nil end
+	table.sort(recentEntries, SortSeen)
+	local maxEntries = addon.RecentMax and addon.RecentMax() or 25
+	if #recentEntries > maxEntries then
+		for i = #recentEntries, maxEntries + 1, -1 do recentEntries[i] = nil end
 	end
 	RecentMeasure()
-	local _, h = recent:GetSize()
-	local fit = math.min(MAX_ROWS, math.max(0, floor((h - TOP_PAD - 4) / ROW_H)))
-	local rows = recent.rows
-	local off = recent.offset or 0
+	local _, h = recentWindow:GetSize()
+	local visibleRowCount = math.min(MAX_RECENT_ROWS, math.max(0, floor((h - RECENT_TOP_PADDING - 4) / RECENT_ROW_HEIGHT)))
+	local rows = recentWindow.rows
+	local rowOffset = recentWindow.offset or 0
 	if InCombat() then
 		-- Names/targets stay frozen in combat; only time text updates. If the rows no longer match, dim them.
 		local changed = false
 		for i = 1, #rows do
-			local r = rows[i]
-			local want = i <= fit and rtmp[off + i] or nil
-			if r.e ~= want or (r.e and ns.Entries()[ns.Key(r.full)] ~= r.e) then changed = true end
-			if r.e and r.e[ns.SEEN] then r.t:SetText(Ago(r.e[ns.SEEN])) end
-			local k = r.full and ns.Key(r.full)
-			ApplyRecentYou(r, k and ns.IsTargetingMe and ns.IsTargetingMe(k))
-			LayoutRecentRow(r)
+			local row = rows[i]
+			local want = i <= visibleRowCount and recentEntries[rowOffset + i] or nil
+			if row.e ~= want or (row.e and addon.Entries()[addon.Key(row.full)] ~= row.e) then changed = true end
+			if row.e and row.e[addon.SEEN] then row.t:SetText(Ago(row.e[addon.SEEN])) end
+			local k = row.full and addon.Key(row.full)
+			ApplyRecentYou(row, k and addon.IsTargetingMe and addon.IsTargetingMe(k))
+			LayoutRecentRow(row)
 		end
 		if changed then SetStale(true); Defer("refresh") end
 		return
 	end
 	-- scroll offset (only ever applied here, out of combat)
-	local maxOff = math.max(0, #rtmp - fit)
-	if off > maxOff then off = maxOff end
-	recent.offset = off
+	local maxOff = math.max(0, #recentEntries - visibleRowCount)
+	if rowOffset > maxOff then rowOffset = maxOff end
+	recentWindow.offset = rowOffset
 	for i = 1, #rows do
-		local r = rows[i]
-		local e = i <= fit and rtmp[off + i] or nil
-		r.e = e
-		if e then
-			r.full = ns.DisplayName(e)
-			r:SetAttribute("macrotext", "/targetexact " .. r.full:gsub("[\r\n;]", ""))
-			r.n:SetText(ns.Color(e[1], r.full) .. ((ns.RecentFactionTag and ns.RecentFactionTag(e)) or ""))
-			if r.z then r.z:SetText(e[ns.ZONE] or "") end
-			r.t:SetText(Ago(e[ns.SEEN]))
-			if ns.ApplyClassIcon then ns.ApplyClassIcon(r.ci, e[ns.CLASS]) end
-			if r.lvl then r.lvl:SetText(ns.LevelText and ns.LevelText(e) or "") end
-			ApplyRecentYou(r, ns.IsTargetingMe and ns.IsTargetingMe(ns.Key(r.full)))
-			LayoutRecentRow(r)
-			r:Show()
+		local row = rows[i]
+		local entry = i <= visibleRowCount and recentEntries[rowOffset + i] or nil
+		row.e = entry
+		if entry then
+			row.full = addon.DisplayName(entry)
+			row:SetAttribute("macrotext", "/targetexact " .. row.full:gsub("[\r\n;]", ""))
+			row.n:SetText(addon.Color(entry[1], row.full) .. ((addon.RecentFactionTag and addon.RecentFactionTag(entry)) or ""))
+			if row.z then row.z:SetText(entry[addon.ZONE] or "") end
+			row.t:SetText(Ago(entry[addon.SEEN]))
+			if addon.ApplyClassIcon then addon.ApplyClassIcon(row.ci, entry[addon.CLASS]) end
+			if row.lvl then row.lvl:SetText(addon.LevelText and addon.LevelText(entry) or "") end
+			ApplyRecentYou(row, addon.IsTargetingMe and addon.IsTargetingMe(addon.Key(row.full)))
+			LayoutRecentRow(row)
+			row:Show()
 		else
-			r.full = nil
-			r:SetAttribute("macrotext", nil)
-			if r.ci then r.ci:Hide() end
-			if r.lvl then r.lvl:SetText(""); r.lvl:Hide() end
-			ApplyRecentYou(r, false)
-			r:Hide()
+			row.full = nil
+			row:SetAttribute("macrotext", nil)
+			if row.ci then row.ci:Hide() end
+			if row.lvl then row.lvl:SetText(""); row.lvl:Hide() end
+			ApplyRecentYou(row, false)
+			row:Hide()
 		end
 	end
 	-- Width follows the column grid (icon + name + zone + time). Height stays user-resizable.
 	if not InCombat() then
-		local need = RL.need
-		local w = select(1, recent:GetSize())
+		local need = recentLayout.need
+		local w = select(1, recentWindow:GetSize())
 		if type(need) == "number" and need > 0 and (type(w) ~= "number" or math.abs(w - need) > 0.5) then
-			recent:SetWidth(need)
+			recentWindow:SetWidth(need)
 		end
-		if recent.SetResizeBounds and type(need) == "number" then
-			recent:SetResizeBounds(math.min(140, need), 60, math.max(420, need), 520)
+		if recentWindow.SetResizeBounds and type(need) == "number" then
+			recentWindow:SetResizeBounds(math.min(140, need), 60, math.max(420, need), 520)
 		end
 	end
 	SetStale(false)
-	recent.empty:SetShown(#rtmp == 0)
+	recentWindow.empty:SetShown(#recentEntries == 0)
 	-- slim, non-interactive scroll indicator; hidden when everything fits
-	local bar = recent.sbar
-	if maxOff > 0 and fit > 0 then
-		local trackH = fit * ROW_H
-		local thumbH = math.max(8, floor(trackH * fit / #rtmp))
-		local y = floor((trackH - thumbH) * off / maxOff)
+	local bar = recentWindow.sbar
+	if maxOff > 0 and visibleRowCount > 0 then
+		local trackH = visibleRowCount * RECENT_ROW_HEIGHT
+		local thumbH = math.max(8, floor(trackH * visibleRowCount / #recentEntries))
+		local y = floor((trackH - thumbH) * rowOffset / maxOff)
 		bar.thumb:ClearAllPoints()
-		bar.thumb:SetPoint("TOPRIGHT", recent, "TOPRIGHT", -1, -TOP_PAD - y)
+		bar.thumb:SetPoint("TOPRIGHT", recentWindow, "TOPRIGHT", -1, -RECENT_TOP_PADDING - y)
 		bar.thumb:SetHeight(thumbH)
 		bar.track:SetHeight(trackH)
 		bar.track:Show(); bar.thumb:Show()
@@ -1842,132 +1843,132 @@ end
 -- Mouse wheel scrolls out of combat only: scrolling reassigns the rows' /targetexact, which can't change in combat.
 local function OnRecentWheel(_, delta)
 	if InCombat() then return end
-	recent.offset = math.max(0, (recent.offset or 0) - delta)
-	ns.RefreshRecent()
+	recentWindow.offset = math.max(0, (recentWindow.offset or 0) - delta)
+	addon.RefreshRecent()
 end
 
 local function BuildRecent()
-	local c = RC()
-	recent = CreateFrame("Frame", "IFFRecent", UIParent, "BackdropTemplate")
-	recent:Hide()
-	recent.rows = {}
-	recent:SetBackdrop(BACKDROP)
-	recent:SetBackdropColor(0, 0, 0, 0.35)
-	recent:SetSize(c.w or 200, c.h or 120)
-	recent:SetClampedToScreen(true)
-	PlaceFrame(recent, c.p and { c.p, c.rp, c.x, c.y } or nil, { "TOP", "TOP", 0, -175 })
-	recent:SetMovable(true); recent:SetResizable(true)
-	recent:SetResizeBounds(140, 60, 420, 520)
-	recent:RegisterForDrag("LeftButton") -- drag by the title bar / empty space (rows are click-to-target)
-	recent:SetScript("OnDragStart", function(self) if not RC().lock and not InCombat() then self:StartMoving() end end)
-	recent:SetScript("OnDragStop", function(self) self:StopMovingOrSizing(); SaveRecent() end)
-	recent:SetScript("OnMouseUp", function(self, button) if button == "RightButton" then RecentMenu(self) end end)
-	recent:SetScript("OnSizeChanged", function() ns.RefreshRecent() end)
-	recent:SetScript("OnShow", function()
-		ns.RefreshRecent()
-		if not ticker then ticker = C_Timer.NewTicker(30, ns.RefreshRecent) end
+	local recentSettings = RecentSettings()
+	recentWindow = CreateFrame("Frame", "IFFRecent", UIParent, "BackdropTemplate")
+	recentWindow:Hide()
+	recentWindow.rows = {}
+	recentWindow:SetBackdrop(BACKDROP)
+	recentWindow:SetBackdropColor(0, 0, 0, 0.35)
+	recentWindow:SetSize(recentSettings.w or 200, recentSettings.h or 120)
+	recentWindow:SetClampedToScreen(true)
+	PlaceFrame(recentWindow, recentSettings.p and { recentSettings.p, recentSettings.rp, recentSettings.x, recentSettings.y } or nil, { "TOP", "TOP", 0, -175 })
+	recentWindow:SetMovable(true); recentWindow:SetResizable(true)
+	recentWindow:SetResizeBounds(140, 60, 420, 520)
+	recentWindow:RegisterForDrag("LeftButton") -- drag by the title bar / empty space (rows are click-to-target)
+	recentWindow:SetScript("OnDragStart", function(self) if not RecentSettings().lock and not InCombat() then self:StartMoving() end end)
+	recentWindow:SetScript("OnDragStop", function(self) self:StopMovingOrSizing(); SaveRecent() end)
+	recentWindow:SetScript("OnMouseUp", function(self, button) if button == "RightButton" then RecentMenu(self) end end)
+	recentWindow:SetScript("OnSizeChanged", function() addon.RefreshRecent() end)
+	recentWindow:SetScript("OnShow", function()
+		addon.RefreshRecent()
+		if not recentRefreshTicker then recentRefreshTicker = C_Timer.NewTicker(30, addon.RefreshRecent) end
 	end)
-	recent:SetScript("OnHide", function() if ticker then ticker:Cancel(); ticker = nil end end)
-	recent.title = recent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-	recent.title:SetPoint("TOPLEFT", 6, -5); recent.title:SetText("Recent"); recent.title:SetAlpha(0.7)
+	recentWindow:SetScript("OnHide", function() if recentRefreshTicker then recentRefreshTicker:Cancel(); recentRefreshTicker = nil end end)
+	recentWindow.title = recentWindow:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	recentWindow.title:SetPoint("TOPLEFT", 6, -5); recentWindow.title:SetText("Recent"); recentWindow.title:SetAlpha(0.7)
 	-- Header strip: left-click toggles the main list (an unprotected window, so this works in combat too);
 	-- drag moves the Recent window (out of combat only); right-click opens the window menu.
-	local head = CreateFrame("Button", nil, recent)
-	head:SetPoint("TOPLEFT", 0, 0); head:SetPoint("TOPRIGHT", 0, 0); head:SetHeight(TOP_PAD - 2)
-	head:SetFrameLevel(recent:GetFrameLevel() + 3)
+	local head = CreateFrame("Button", nil, recentWindow)
+	head:SetPoint("TOPLEFT", 0, 0); head:SetPoint("TOPRIGHT", 0, 0); head:SetHeight(RECENT_TOP_PADDING - 2)
+	head:SetFrameLevel(recentWindow:GetFrameLevel() + 3)
 	head:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 	head:RegisterForDrag("LeftButton")
 	head:SetScript("OnMouseDown", function(self) self.moved = nil end)
 	head:SetScript("OnDragStart", function(self)
-		if RC().lock or InCombat() then return end
-		self.moved = true; recent:StartMoving()
+		if RecentSettings().lock or InCombat() then return end
+		self.moved = true; recentWindow:StartMoving()
 	end)
-	head:SetScript("OnDragStop", function() recent:StopMovingOrSizing(); SaveRecent() end)
+	head:SetScript("OnDragStop", function() recentWindow:StopMovingOrSizing(); SaveRecent() end)
 	head:SetScript("OnClick", function(self, button)
 		if self.moved then self.moved = nil; return end
-		if button == "RightButton" then RecentMenu(self) else ns.ToggleList() end
+		if button == "RightButton" then RecentMenu(self) else addon.ToggleList() end
 	end)
 	head:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_TOP")
 		GameTooltip:SetText("Click to open IFF list")
-		GameTooltip:AddLine("Right-click: menu" .. (RC().lock and "" or " · Drag: move"), 0.6, 0.6, 0.6)
+		GameTooltip:AddLine("Right-click: menu" .. (RecentSettings().lock and "" or " · Drag: move"), 0.6, 0.6, 0.6)
 		GameTooltip:Show()
 	end)
 	head:SetScript("OnLeave", GameTooltip_Hide)
-	recent.head = head
-	recent.empty = recent:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-	recent.empty:SetPoint("TOPLEFT", 6, -TOP_PAD); recent.empty:SetText("No sightings yet")
-	local grip = CreateFrame("Button", nil, recent)
+	recentWindow.head = head
+	recentWindow.empty = recentWindow:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	recentWindow.empty:SetPoint("TOPLEFT", 6, -RECENT_TOP_PADDING); recentWindow.empty:SetText("No sightings yet")
+	local grip = CreateFrame("Button", nil, recentWindow)
 	grip:SetSize(14, 14); grip:SetPoint("BOTTOMRIGHT", -1, 1)
-	grip:SetFrameLevel(recent:GetFrameLevel() + 5)
+	grip:SetFrameLevel(recentWindow:GetFrameLevel() + 5)
 	grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
 	grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
 	grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
-	grip:SetScript("OnMouseDown", function() if not InCombat() then recent:StartSizing("BOTTOMRIGHT") end end)
-	grip:SetScript("OnMouseUp", function() recent:StopMovingOrSizing(); SaveRecent(); ns.RefreshRecent() end)
-	recent.grip = grip
-	recent.offset = 0
-	recent.sbar = {}
-	recent.sbar.track = recent:CreateTexture(nil, "ARTWORK")
-	recent.sbar.track:SetColorTexture(1, 1, 1, 0.06); recent.sbar.track:SetWidth(3)
-	recent.sbar.track:SetPoint("TOPRIGHT", -1, -TOP_PAD)
-	recent.sbar.thumb = recent:CreateTexture(nil, "OVERLAY")
-	recent.sbar.thumb:SetColorTexture(1, 1, 1, 0.35); recent.sbar.thumb:SetWidth(3)
-	recent.sbar.track:Hide(); recent.sbar.thumb:Hide()
-	recent:EnableMouseWheel(true)
-	recent:SetScript("OnMouseWheel", OnRecentWheel)
+	grip:SetScript("OnMouseDown", function() if not InCombat() then recentWindow:StartSizing("BOTTOMRIGHT") end end)
+	grip:SetScript("OnMouseUp", function() recentWindow:StopMovingOrSizing(); SaveRecent(); addon.RefreshRecent() end)
+	recentWindow.grip = grip
+	recentWindow.offset = 0
+	recentWindow.sbar = {}
+	recentWindow.sbar.track = recentWindow:CreateTexture(nil, "ARTWORK")
+	recentWindow.sbar.track:SetColorTexture(1, 1, 1, 0.06); recentWindow.sbar.track:SetWidth(3)
+	recentWindow.sbar.track:SetPoint("TOPRIGHT", -1, -RECENT_TOP_PADDING)
+	recentWindow.sbar.thumb = recentWindow:CreateTexture(nil, "OVERLAY")
+	recentWindow.sbar.thumb:SetColorTexture(1, 1, 1, 0.35); recentWindow.sbar.thumb:SetWidth(3)
+	recentWindow.sbar.track:Hide(); recentWindow.sbar.thumb:Hide()
+	recentWindow:EnableMouseWheel(true)
+	recentWindow:SetScript("OnMouseWheel", OnRecentWheel)
 	CreateRows()
-	recent.stale = nil
+	recentWindow.stale = nil
 	SetStale(false)
 	ApplyLock()
-	recent:Hide()
+	recentWindow:Hide()
 end
 
-function ns.DebugRecentRows()
-	if not recent or not recent.rows then return 0 end
-	local n = 0
-	for i = 1, #recent.rows do
-		local r = recent.rows[i]
-		if r and r:IsShown() and r.full then
-			n = n + 1
-			local macro = r.GetAttribute and r:GetAttribute("macrotext")
-			ns.Print("|cff88ccff[debug recent]|r " .. r.full .. "  " .. tostring(macro or "(no macro)"))
+function addon.DebugRecentRows()
+	if not recentWindow or not recentWindow.rows then return 0 end
+	local visibleRows = 0
+	for i = 1, #recentWindow.rows do
+		local row = recentWindow.rows[i]
+		if row and row:IsShown() and row.full then
+			visibleRows = visibleRows + 1
+			local macro = row.GetAttribute and row:GetAttribute("macrotext")
+			addon.Print("|cff88ccff[debug recent]|r " .. row.full .. "  " .. tostring(macro or "(no macro)"))
 		end
 	end
-	return n
+	return visibleRows
 end
-function ns.RecentShown() return recent ~= nil and recent:IsShown() end
+function addon.RecentShown() return recentWindow ~= nil and recentWindow:IsShown() end
 
-function ns.ShowRecent(show)
-	RC().shown = show
+function addon.ShowRecent(show)
+	RecentSettings().shown = show
 	if InCombat() then -- the window holds secure rows: build/show/hide only out of combat
 		Defer("show", show)
-		ns.Print("Recent window will " .. (show and "open" or "close") .. " after combat.")
+		addon.Print("Recent window will " .. (show and "open" or "close") .. " after combat.")
 		return
 	end
 	if show then
-		if not recent then BuildRecent() end
-		recent:Show()
-	elseif recent then
-		recent:Hide()
+		if not recentWindow then BuildRecent() end
+		recentWindow:Show()
+	elseif recentWindow then
+		recentWindow:Hide()
 	end
 end
 
-function ns.RecentCmd(arg)
-	local c = RC()
+function addon.RecentCmd(arg)
+	local recentSettings = RecentSettings()
 	if arg == "lock" then
-		c.lock = not c.lock; if recent then ApplyLock() end
-		ns.Print("Recent window " .. (c.lock and "locked" or "unlocked"))
+		recentSettings.lock = not recentSettings.lock; if recentWindow then ApplyLock() end
+		addon.Print("Recent window " .. (recentSettings.lock and "locked" or "unlocked"))
 	elseif arg == "click" then
-		c.click = not c.click; if recent then ApplyLock() end
-		ns.Print("Recent window click-through when locked: " .. (c.click and "on" or "off"))
+		recentSettings.click = not recentSettings.click; if recentWindow then ApplyLock() end
+		addon.Print("Recent window click-through when locked: " .. (recentSettings.click and "on" or "off"))
 	elseif arg == "friendly" then
-		local o = ns.Opts(); o.recentF = not o.recentF; ns.RefreshRecent()
-		ns.Print("Recent window includes Friendly: " .. (o.recentF and "on" or "off"))
+		local o = addon.Opts(); o.recentF = not o.recentF; addon.RefreshRecent()
+		addon.Print("Recent window includes Friendly: " .. (o.recentF and "on" or "off"))
 	else
-		local cur = ns.RecentShown()
-		if pending.show ~= nil then cur = pending.show end
+		local cur = addon.RecentShown()
+		if deferredRecentChanges.show ~= nil then cur = deferredRecentChanges.show end
 		local want = not cur
-		ns.ShowRecent(want)
+		addon.ShowRecent(want)
 	end
 end
