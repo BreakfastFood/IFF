@@ -1,0 +1,39 @@
+Identification Friend or Foe (IFF) - Debug Commands
+====================================================
+These are temporary test commands. They cost nothing while switched off.
+Type them in the chat box. Send screenshots of the output if something looks wrong.
+
+/iff debug
+    Toggles general debug output: target buttons, "Targeting You" changes,
+    and records kill/death traces.
+
+/iff debug targeting
+    Lists listed players currently seen targeting you, and through which unit.
+
+/iff debug kills
+    Toggles kill tracing. When you kill someone, prints the event used,
+    their name, ID, faction, and whether the kill was counted.
+    Use this to confirm Forever reports world PvP kills to addons.
+
+/iff debug deaths
+    Toggles death tracing. When you die, prints what the death recap reports
+    about your killer (name, ID, or whether it is hidden from addons).
+    Use this to confirm killers are detected in PvP deaths.
+
+/iff debug faction
+    Prints your faction plus your target's faction and race mapping,
+    including which Skyborne variant they are.
+
+/iff debug level
+    Prints your target's level as the game reports it (raw, hidden, or ??)
+    next to the level stored on the list.
+
+/iff debug guild
+    Prints your target's guild as the game reports it next to the stored guild.
+
+/iff debug gapfill
+    Lists players on the list still missing race, gender, class, or faction.
+
+/iff debug recent
+    Shows the /targetexact command behind each visible Recent window row,
+    to check click-to-target works with "Name Surname".
